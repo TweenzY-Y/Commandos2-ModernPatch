@@ -47,8 +47,9 @@ first mission's root window (`mission+0x59C` -> `+4`).
 GOG build, cheats and inventory quick clicks: mission input `0x60ec10` (called at
 `0x51cb10`), password matcher `0x718fc0` at `0x60ec66` (object `0xB652A8`, original password
 `GONZOANDJON`), cheat flag `CJuego+0xEA`; grid event case table `0x5d5540`. The water
-rasterizer and span renderer and the camera's map draw are inlined into larger functions
-in this build, so the optimizations and the map background cache are not available.
+rasterizer and span renderer are inlined into larger functions in this build, so the
+water optimizations are not available. The camera's map draw wrapper is inlined too; the
+map background cache hooks the inner map draw instead (see below).
 
 GOG build, HD mode and map fixes: size getters `0x4ecf30`/`0x4ecf80`/`0x4ecfd0`/`0x4ed010`/
 `0x4ed070`, clamps `0x4ecf12`/`0x4ec4cf`, `SetVideoMode` `0x4546e0` (six callers), label
@@ -398,6 +399,11 @@ keeps a copy of what the tick frame drew (per camera, canvas clip rectangle) and
 extra frames whose camera state (position, zoom, view size, flags) and canvas are
 identical, copies it back instead of drawing again. While the camera moves everything
 is drawn normally. Part of `Optimizations=1`.
+
+GOG build: the wrapper is inlined into the world draw `0x90fbf0`, which calls the inner
+map draw `0x90e030` (Steam `0x7e75b0`; thiscall(canvas, background, origin), `ret 0xC`)
+at `0x90fd50` with a canvas clipped to the view. The patch caches that call; the
+background pointer takes the place of the context flags in the cache key.
 
 ### Game bug: crash while drawing a polygon outline
 

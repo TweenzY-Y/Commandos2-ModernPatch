@@ -14,7 +14,7 @@
 // menu (Ctrl+Shift+F10). See README.md and docs/TECHNICAL.md.
 
 #define MOD_NAME "Commandos2-ModernPatch"   // ini/log/folder name in the game directory
-#define MOD_VERSION "1.5.2"
+#define MOD_VERSION "1.5.3"
 
 #include <windows.h>
 #include <mmsystem.h>
@@ -2903,7 +2903,7 @@ struct BgCache {
 static BgCache g_bg[4];
 static uint32_t g_bgHits = 0, g_bgMisses = 0;
 
-static int BgKey(uintptr_t cam, const int32_t* cv, uintptr_t surf, uintptr_t ctx, uint32_t* k)
+static int BgKey(uintptr_t cam, const int32_t* cv, uintptr_t surf, uint32_t drawState, uint32_t* k)
 {
     int n = 0;
     for (int off = 0x68; off < 0x78; off += 4) k[n++] = At<uint32_t>(cam, off);   // position, 1/zoom, zoom
@@ -2913,19 +2913,18 @@ static int BgKey(uintptr_t cam, const int32_t* cv, uintptr_t surf, uintptr_t ctx
     k[n++] = At<uint32_t>(cam, 0x28);   // rotation angle
     for (int i = 1; i < 5; i++) k[n++] = (uint32_t)cv[i];
     k[n++] = At<uint32_t>(surf, 8);
-    k[n++] = ctx ? At<uint32_t>(ctx, 0x18) : 0;
+    k[n++] = drawState;
     return n;
 }
 
-typedef void(__fastcall* PFN_MapDraw)(void* cam, void* edx, void* canvas, void* ctx);
-static void __fastcall Hook_MapDraw(void* self, void* edx, void* canvas, void* ctx)
+// Draws the map background through draw(), or copies it from the tick frame.
+template <class DrawFn>
+static void MapDrawCached(uintptr_t cam, const int32_t* cv, uint32_t drawState, DrawFn draw)
 {
-    uintptr_t cam = (uintptr_t)self;
-    const int32_t* cv = (const int32_t*)canvas;
     uintptr_t surf = cv ? (uintptr_t)cv[0] : 0;
     uint8_t* base = surf ? At<uint8_t*>(surf, 4) : nullptr;
     if (!g_active || !base || !g_inGame && !g_inMenu) {
-        ((PFN_MapDraw)addr::MapDraw)(self, edx, canvas, ctx);
+        draw();
         return;
     }
     const int pitch = At<int>(surf, 8), sw = At<int>(surf, 0x10), sh = At<int>(surf, 0x14);
@@ -2934,14 +2933,14 @@ static void __fastcall Hook_MapDraw(void* self, void* edx, void* canvas, void* c
     if (y0 < 0) y0 = 0;
     if (x1 > sw) x1 = sw;
     if (y1 > sh) y1 = sh;
-    if (x1 <= x0 || y1 <= y0) { ((PFN_MapDraw)addr::MapDraw)(self, edx, canvas, ctx); return; }
+    if (x1 <= x0 || y1 <= y0) { draw(); return; }
 
     BgCache* c = nullptr;
     for (auto& e : g_bg) if (e.cam == cam) { c = &e; break; }
     if (!c) { static int rr = 0; c = &g_bg[rr++ & 3]; c->cam = cam; c->valid = false; }
 
     uint32_t key[20];
-    int nk = BgKey(cam, cv, surf, (uintptr_t)ctx, key);
+    int nk = BgKey(cam, cv, surf, drawState, key);
     const int w = x1 - x0, h = y1 - y0;
     if (g_inExtraFrame && c->valid && c->tick == g_tick && memcmp(key, c->key, nk * 4) == 0 &&
         c->x == x0 && c->y == y0 && c->w == w && c->h == h) {
@@ -2950,7 +2949,7 @@ static void __fastcall Hook_MapDraw(void* self, void* edx, void* canvas, void* c
         g_bgHits++;
         return;
     }
-    ((PFN_MapDraw)addr::MapDraw)(self, edx, canvas, ctx);
+    draw();
     g_bgMisses++;
     if (g_cfg.debug && g_bgMisses % 500 == 0)
         Log("map background cache: %u copied, %u drawn\n", g_bgHits, g_bgMisses);
@@ -2966,9 +2965,28 @@ static void __fastcall Hook_MapDraw(void* self, void* edx, void* canvas, void* c
     }
 }
 
+// Steam: the camera's map draw wrapper, thiscall(canvas, ctx); ctx +0x18 = draw flags.
+typedef void(__fastcall* PFN_MapDraw)(void* cam, void* edx, void* canvas, void* ctx);
+static void __fastcall Hook_MapDraw(void* self, void* edx, void* canvas, void* ctx)
+{
+    const uint32_t drawFlags = ctx ? At<uint32_t>((uintptr_t)ctx, 0x18) : 0;
+    MapDrawCached((uintptr_t)self, (const int32_t*)canvas, drawFlags,
+                  [&] { ((PFN_MapDraw)addr::MapDraw)(self, edx, canvas, ctx); });
+}
+
+// GOG: the wrapper is inlined into the world draw (0x90fbf0), which calls the inner
+// map draw 0x90e030 (= Steam 0x7e75b0) at 0x90fd50: thiscall(canvas, background, origin).
+typedef void(__fastcall* PFN_MapDrawInner)(void* cam, void* edx, void* canvas, void* background, void* origin);
+static void __fastcall Hook_MapDrawInner(void* self, void* edx, void* canvas, void* background, void* origin)
+{
+    MapDrawCached((uintptr_t)self, (const int32_t*)canvas, (uint32_t)(uintptr_t)background,
+                  [&] { ((PFN_MapDrawInner)addr::MapDraw)(self, edx, canvas, background, origin); });
+}
+
 static void PatchMapCache()
 {
-    bool ok = PatchBranch(addr::Site_MapDraw, addr::MapDraw, (void*)&Hook_MapDraw);
+    void* hook = g_gog ? (void*)&Hook_MapDrawInner : (void*)&Hook_MapDraw;
+    bool ok = PatchBranch(addr::Site_MapDraw, addr::MapDraw, hook);
     Log("map background cache: %s\n", ok ? "ok" : "FAILED");
 }
 
@@ -4295,7 +4313,7 @@ static void UseGogAddresses()
     Site_CursorDrawNow = 0; CursorDrawNow = 0;
     Sites_CursorDrawInner[0] = 0x90ac69; Sites_CursorDrawInner[1] = 0x90ad5f; CursorDrawInner = 0x90ad70;
     IAT_GetCursorPos = 0xBAAC14;
-    // not available: map background cache and water rendering (inlined in this build)
+    // not available: faster water rendering (inlined in this build)
     // HD pause menu
     VT_MenuInGame = 0xAE8E60; Site_PauseWorld = 0x464168; MisionDraw = 0x51c810; Site_PauseScreenSz = 0x464178;
     Site_MenuLayoutSz = 0x47acb6; Site_PauseLayout = 0x4642d0; MenuLayout = 0x47aca0; GetScreenSize = 0x40ee50;
@@ -4320,7 +4338,8 @@ static void UseGogAddresses()
     GameAlloc = 0x4113f0;
     Sites_PolygonRowAlloc[0] = 0x946a67; Sites_PolygonRowAlloc[1] = 0x946a71; Sites_PolygonRowAlloc[2] = 0x946a7b;
     Site_EffectRowFetch = 0x90c537; EffectRowFetch_Resume = 0x90c541;
-    RastEdgeUV = 0; WaterSpanRow = 0; Site_MapDraw = 0; MapDraw = 0;
+    RastEdgeUV = 0; WaterSpanRow = 0;
+    Site_MapDraw = 0x90fd50; MapDraw = 0x90e030;   // inner map draw (the wrapper is inlined)
 
     // HD video mode (index 4, after 1280x1024 which the GOG options screen does not offer)
     G_Options = 0xB58490;
@@ -4393,7 +4412,7 @@ static void Init()
         g_gog = true;
         UseGogAddresses();
         if (g_cfg.debug > 1) g_cfg.debug = 1;
-        Log("game version: GOG / original 2001 build (no rendering optimizations)\n");
+        Log("game version: GOG / original 2001 build (no water rendering optimization)\n");
     } else {
         Log("unexpected Comm2.exe build - hooks disabled\n");
         return;
@@ -4458,7 +4477,7 @@ static void Init()
     {
         char ini[MAX_PATH];
         sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);
-        if (!g_gog && GetPrivateProfileIntA(MOD_NAME, "Optimizations", 1, ini)) PatchMapCache();
+        if (GetPrivateProfileIntA(MOD_NAME, "Optimizations", 1, ini)) PatchMapCache();
         if (g_cfg.uiScale != 1.0f) PatchUiScaleOnce();
     }
     Log("hooks installed\n");
