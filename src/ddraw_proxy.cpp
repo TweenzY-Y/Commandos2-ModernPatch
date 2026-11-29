@@ -14,7 +14,7 @@
 // menu (Ctrl+Shift+F10). See README.md and docs/TECHNICAL.md.
 
 #define MOD_NAME "Commandos2-ModernPatch"   // ini/log/folder name in the game directory
-#define MOD_VERSION "1.5.1"
+#define MOD_VERSION "1.5.2"
 
 #include <windows.h>
 #include <mmsystem.h>
@@ -23,6 +23,7 @@
 #include <math.h>
 #include <ctype.h>
 #include <xmmintrin.h>
+#include <intrin.h>
 #include <string>
 
 #pragma comment(lib, "winmm.lib")
@@ -1516,6 +1517,128 @@ static bool PatchJmp(uintptr_t at, const uint8_t* expect, size_t n, void* target
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Zoom memory. Entering or leaving a building, or looking into one, shows another
+// scene in a world viewer through ShowScene (thiscall: scene index, ?, ?, x, y,
+// scale, ?, ?; ret 0x20). Most callers ask for the scale -1, which the game
+// replaces with the scene's default, so every switch reset the zoom. The main
+// viewer now keeps the zoom relative to each scene's default, separately for
+// outdoor maps and interiors (their defaults differ).
+// ---------------------------------------------------------------------------
+namespace addr {
+    static uintptr_t ShowScene        = 0x483a10;
+    static uintptr_t ShowScene_Resume = 0x483a18;   // after the instructions copied into the stub
+    static uintptr_t G_SceneOwner     = 0xBCEE6C;   // object holding the mission's scene list
+    static int       SceneListOffset  = 0x7a0;      // list: data +4, count +8
+    constexpr int SCN_Size         = 0x288;
+    constexpr int SCN_Kind         = 0xec;          // 0 = outdoor map
+    constexpr int SCN_DefaultScale = 0x118;
+    constexpr int VM_Scene         = 0x124;
+    constexpr int CAM_Scale        = 0x70;          // screen pixels per world unit (1 / CAM_Zoom)
+    constexpr int M_Interface      = 0x1c;
+    constexpr int IF_MainViewer    = 0x24;
+}
+constexpr float SceneDefaultScaleRequest = -1.0f;
+enum SceneKind { SceneOutdoors, SceneInterior, SceneKindCount };
+
+typedef int(__fastcall* PFN_ShowScene)(void* viewer, void* edx, int scene, void* a2, int a3, float x, float y,
+                                        float scale, int a7, int a8);
+static uintptr_t g_showSceneResume = 0;
+
+__declspec(naked) static void Orig_ShowScene()
+{
+    __asm {
+        sub esp, 0x2c
+        push ebx
+        mov ebx, dword ptr [esp + 0x34]
+        jmp dword ptr [g_showSceneResume]
+    }
+}
+
+__declspec(naked) static void Orig_ShowSceneGog()
+{
+    __asm {
+        sub esp, 0x30
+        push ebx
+        push ebp
+        jmp dword ptr [g_showSceneResume]
+    }
+}
+
+static PFN_ShowScene Game_ShowScene = (PFN_ShowScene)&Orig_ShowScene;
+
+struct ZoomMemory {
+    uintptr_t mission;
+    float relativeScale[SceneKindCount];   // 0 = nothing remembered yet
+};
+static ZoomMemory g_zoomMemory = {};
+
+static uintptr_t SceneAt(int index)
+{
+    uintptr_t owner = *(uintptr_t*)addr::G_SceneOwner;
+    uintptr_t list = owner ? At<uintptr_t>(owner, addr::SceneListOffset) : 0;
+    if (!list || index < 0 || index >= At<int>(list, 8)) return 0;
+    uintptr_t data = At<uintptr_t>(list, 4);
+    return data ? data + (uintptr_t)index * addr::SCN_Size : 0;
+}
+
+static SceneKind KindOf(uintptr_t scene)
+{
+    return At<int>(scene, addr::SCN_Kind) == 0 ? SceneOutdoors : SceneInterior;
+}
+
+static uintptr_t MainViewer()
+{
+    uintptr_t mission = *(uintptr_t*)addr::G_Mision;
+    uintptr_t ui = mission ? At<uintptr_t>(mission, addr::M_Interface) : 0;
+    return ui ? At<uintptr_t>(ui, addr::IF_MainViewer) : 0;
+}
+
+static void RememberZoom(uintptr_t viewer)
+{
+    uintptr_t mission = *(uintptr_t*)addr::G_Mision;
+    if (g_zoomMemory.mission != mission) g_zoomMemory = { mission, {} };
+    uintptr_t scene = At<uintptr_t>(viewer, addr::VM_Scene), cam = At<uintptr_t>(viewer, addr::VM_Camera);
+    if (!scene || !cam) return;
+    const float defaultScale = At<float>(scene, addr::SCN_DefaultScale), scale = At<float>(cam, addr::CAM_Scale);
+    if (defaultScale > 0 && scale > 0) g_zoomMemory.relativeScale[KindOf(scene)] = scale / defaultScale;
+}
+
+static float RememberedScale(uintptr_t scene, float requested)
+{
+    const float defaultScale = At<float>(scene, addr::SCN_DefaultScale);
+    const bool asksForDefault = requested == SceneDefaultScaleRequest || requested == defaultScale;
+    const float relative = g_zoomMemory.relativeScale[KindOf(scene)];
+    return asksForDefault && defaultScale > 0 && relative > 0 ? defaultScale * relative : requested;
+}
+
+static int __fastcall Hook_ShowScene(void* viewer, void* edx, int scene, void* a2, int a3, float x, float y,
+                                     float scale, int a7, int a8)
+{
+    const uintptr_t v = (uintptr_t)viewer;
+    const uintptr_t target = SceneAt(scene);
+    if (v == MainViewer() && target && target != At<uintptr_t>(v, addr::VM_Scene)) {
+        RememberZoom(v);
+        const float applied = RememberedScale(target, scale);
+        if (g_cfg.debug)
+            Log("scene switch to %d (%s) from %08X: scale %.3f requested, %.3f used\n", scene,
+                KindOf(target) == SceneOutdoors ? "outdoors" : "interior", (unsigned)(uintptr_t)_ReturnAddress(),
+                scale, applied);
+        scale = applied;
+    }
+    return Game_ShowScene(viewer, edx, scene, a2, a3, x, y, scale, a7, a8);
+}
+
+static void PatchZoomMemory()
+{
+    static const uint8_t prolog[] = { 0x83, 0xEC, 0x2C, 0x53, 0x8B, 0x5C, 0x24, 0x34 };
+    static const uint8_t prologGog[] = { 0x83, 0xEC, 0x30, 0x53, 0x55 };
+    g_showSceneResume = addr::ShowScene_Resume;
+    const bool ok = g_gog ? PatchJmp(addr::ShowScene, prologGog, sizeof(prologGog), (void*)&Hook_ShowScene)
+                          : PatchJmp(addr::ShowScene, prolog, sizeof(prolog), (void*)&Hook_ShowScene);
+    Log("zoom memory hook: %s\n", ok ? "ok" : "failed");
+}
+
 // One extra rendered frame between logic ticks, replicating WinMain's sequence.
 static void DrawFrameExtra(uintptr_t juego, uintptr_t wm, float alpha)
 {
@@ -2875,6 +2998,115 @@ static void PatchInventoryDoubleClick()
 }
 
 // ---------------------------------------------------------------------------
+// Game bug: crash while drawing a polygon outline. The outline
+// routine (0x81b340) allocates three row buffers of width + 2 bytes, but its
+// neighbour scan (at 0x81b5dd) reads index width + 2. The byte past the end is
+// usually other heap data; when a buffer ends at the end of a memory page it is
+// an access violation. The buffers are allocated with spare zero bytes.
+// ---------------------------------------------------------------------------
+namespace addr {
+    static uintptr_t GameAlloc = 0x8dced0;   // operator new, cdecl(size)
+    static uintptr_t Sites_PolygonRowAlloc[3] = { 0x81b3b9, 0x81b3c3, 0x81b3cb };
+}
+constexpr size_t PolygonRowSlack = 4;
+typedef void*(__cdecl* PFN_Alloc)(size_t size);
+
+static void* __cdecl Alloc_PolygonRow(size_t size)
+{
+    uint8_t* p = (uint8_t*)((PFN_Alloc)addr::GameAlloc)(size + PolygonRowSlack);
+    if (p) memset(p + size, 0, PolygonRowSlack);
+    return p;
+}
+
+static void PatchPolygonRowOverread()
+{
+    int ok = 0;
+    for (uintptr_t site : addr::Sites_PolygonRowAlloc)
+        ok += PatchBranch(site, addr::GameAlloc, (void*)&Alloc_PolygonRow) ? 1 : 0;
+    Log("polygon outline overread fix: %d/3\n", ok);
+}
+
+// ---------------------------------------------------------------------------
+// Game bug: crash during an alarm (many noise rings). The routine that turns an
+// effect image into a sprite (Steam around 0x80a790, GOG 0x90c3d0) reads, for
+// every non-empty pixel, the pixel above it at row pointer - row size. For row 0
+// that is memory before the image; the value read is used as a table index and
+// can point far outside the table. Row 0 is given a copy of itself preceded by a
+// row of zeros (nothing above the image).
+// ---------------------------------------------------------------------------
+namespace addr {
+    static uintptr_t Site_EffectRowFetch   = 0x80a79a;   // mov edi, [ecx+edx*4]; add edi, [eax+0x24]
+    static uintptr_t EffectRowFetch_Resume = 0x80a7a0;
+}
+constexpr int MaxEffectRowBytes = 8192;
+static uint8_t g_effectRowPad[2 * MaxEffectRowBytes];
+static const uint8_t* g_effectRow = nullptr;
+static uintptr_t g_effectRowResume = 0;
+
+static const uint8_t* __cdecl EffectRowWithZerosAbove(const uint8_t* row, int rowBytes)
+{
+    if (rowBytes <= 0 || rowBytes > MaxEffectRowBytes) return row;
+    memset(g_effectRowPad, 0, rowBytes);
+    memcpy(g_effectRowPad + rowBytes, row, rowBytes);
+    return g_effectRowPad + rowBytes;
+}
+
+// Steam: row index in edx, row pointer to edi, width in pixels in ebp.
+__declspec(naked) static void Stub_EffectRowFetch()
+{
+    __asm {
+        mov edi, dword ptr [ecx + edx * 4]
+        add edi, dword ptr [eax + 0x24]
+        test edx, edx
+        jnz done_
+        pushad
+        lea eax, [ebp + ebp]
+        push eax
+        push edi
+        call EffectRowWithZerosAbove
+        add esp, 8
+        mov dword ptr [g_effectRow], eax
+        popad
+        mov edi, dword ptr [g_effectRow]
+    done_:
+        jmp dword ptr [g_effectRowResume]
+    }
+}
+
+// GOG: row index at [esp+0x14], row pointer to ebp, row size in bytes in ebx.
+__declspec(naked) static void Stub_EffectRowFetchGog()
+{
+    __asm {
+        mov ebp, dword ptr [edx + ecx * 4]
+        mov ecx, dword ptr [eax + 0x24]
+        xor eax, eax
+        add ebp, ecx
+        cmp dword ptr [esp + 0x14], 0
+        jne done_
+        pushad
+        push ebx
+        push ebp
+        call EffectRowWithZerosAbove
+        add esp, 8
+        mov dword ptr [g_effectRow], eax
+        popad
+        mov ebp, dword ptr [g_effectRow]
+    done_:
+        jmp dword ptr [g_effectRowResume]
+    }
+}
+
+static void PatchEffectRowOverread()
+{
+    static const uint8_t code[] = { 0x8B, 0x3C, 0x91, 0x03, 0x78, 0x24 };
+    static const uint8_t codeGog[] = { 0x8B, 0x2C, 0x8A, 0x8B, 0x48, 0x24, 0x33, 0xC0, 0x03, 0xE9 };
+    g_effectRowResume = addr::EffectRowFetch_Resume;
+    const bool ok = g_gog ? PatchJmp(addr::Site_EffectRowFetch, codeGog, sizeof(codeGog), (void*)&Stub_EffectRowFetchGog)
+                          : PatchJmp(addr::Site_EffectRowFetch, code, sizeof(code), (void*)&Stub_EffectRowFetch);
+    Log("effect sprite overread fix: %s\n", ok ? "ok" : "failed");
+}
+
+// ---------------------------------------------------------------------------
 // Interface scaling (UIScale). The mission's windows are a flat list under the
 // root window (V_CVentana, vtable 0xAF2E94, draw = vtbl[2] drawing the children):
 // the world viewer covering the screen, plus small interface windows at native
@@ -3060,47 +3292,183 @@ static inline uint16_t UiApplyTranslucent(uint16_t d, uint16_t c, uint8_t alpha)
     return (uint16_t)((r << 11) | (g << 5) | b);
 }
 
+// Source position of each destination column (or row) of an enlargement by s:
+// the two neighbouring source pixels, the "sharp bilinear" weight of the second
+// one (0..BlendOne) and the nearest of the two.
+constexpr int BlendShift = 5, BlendOne = 1 << BlendShift;
+struct UiSample { int i0, i1, nearest, weight; };
+static void UiSamples(std::vector<UiSample>& out, int begin, int end, int srcSize, float s)
+{
+    out.resize(end > begin ? end - begin : 0);
+    for (int d = begin; d < end; d++) {
+        const float v = (d + 0.5f) / s - 0.5f;
+        int i0 = (int)floorf(v);
+        float f = v - i0;
+        if (i0 < 0) { i0 = 0; f = 0; }
+        if (i0 > srcSize - 1) i0 = srcSize - 1;
+        const int i1 = i0 + 1 < srcSize ? i0 + 1 : i0;
+        f = SharpFrac(f, s);
+        UiSample& o = out[d - begin];
+        o.i0 = i0; o.i1 = i1; o.nearest = f < 0.5f ? i0 : i1;
+        o.weight = (int)(f * BlendOne + 0.5f);
+    }
+}
+
+// RGB565 spread over 32 bits (green in the upper half) leaves room above each
+// channel, so all three are blended with one multiplication per weight.
+constexpr uint32_t Spread565Mask = 0x07E0F81F;
+static inline uint32_t Spread565(uint16_t c) { return (c | ((uint32_t)c << 16)) & Spread565Mask; }
+static inline uint16_t Pack565(uint32_t v) { v &= Spread565Mask; return (uint16_t)(v | (v >> 16)); }
+static inline uint32_t Lerp565(uint32_t a, uint32_t b, int w)
+{
+    return ((a * (BlendOne - w) + b * w + (Spread565Mask & ~(Spread565Mask << 1)) * (BlendOne / 2)) >> BlendShift) & Spread565Mask;
+}
+static inline uint16_t UiBlend565(uint16_t c00, uint16_t c01, uint16_t c10, uint16_t c11, int wx, int wy)
+{
+    const uint32_t top = Lerp565(Spread565(c00), Spread565(c01), wx);
+    const uint32_t bottom = Lerp565(Spread565(c10), Spread565(c11), wx);
+    return Pack565(Lerp565(top, bottom, wy));
+}
+
+// Bounding box (end exclusive) of the non-zero mask pixels; false if there are none.
+struct UiBounds { int x0, y0, x1, y1; };
+static bool UiMaskBounds(const uint8_t* mask, int w, int h, UiBounds& b)
+{
+    b = { w, h, 0, 0 };
+    for (int y = 0; y < h; y++) {
+        const uint8_t* row = mask + (size_t)y * w;
+        int first = 0;
+        while (first < w && !row[first]) first++;
+        if (first == w) continue;
+        int last = w - 1;
+        while (!row[last]) last--;
+        b.x0 = (std::min)(b.x0, first); b.x1 = (std::max)(b.x1, last + 1);
+        b.y0 = (std::min)(b.y0, y); b.y1 = y + 1;
+    }
+    return b.x1 > b.x0;
+}
+
+struct UiSpan { int y, x, n; };   // screen row, first column, length
+
+// Screen rectangle UiScaleBlit works on: clipped to the screen and to the
+// destination pixels whose source pixels can lie inside the drawn mask bounds.
+struct UiBlitRange { int xb, xe, yb, ye; };
+static bool UiBlitRangeOf(const uint8_t* mask, int w, int h, int dx, int dy, int dw, int dh, int W, int H, float s,
+                          UiBlitRange& r)
+{
+    UiBounds drawn;
+    if (!UiMaskBounds(mask, w, h, drawn)) return false;
+    const int margin = (int)ceilf(s) + 2;
+    r.yb = (std::max)(dy < 0 ? -dy : 0, (int)floorf(drawn.y0 * s) - margin);
+    r.ye = (std::min)(dy + dh > H ? H - dy : dh, (int)ceilf(drawn.y1 * s) + margin);
+    r.xb = (std::max)(dx < 0 ? -dx : 0, (int)floorf(drawn.x0 * s) - margin);
+    r.xe = (std::min)(dx + dw > W ? W - dx : dw, (int)ceilf(drawn.x1 * s) + margin);
+    return true;
+}
+
 // Draws the masked layer (w x h) enlarged by s at dx, dy (size dw x dh).
 static void UiScaleBlit(uint8_t* base, int pitch, int W, int H, const uint16_t* layer, const uint8_t* mask,
                         int w, int h, int dx, int dy, int dw, int dh, float s, const uint8_t* fac = nullptr)
 {
-    const int yb = dy < 0 ? -dy : 0, ye = dy + dh > H ? H - dy : dh;
-    const int xb = dx < 0 ? -dx : 0, xe = dx + dw > W ? W - dx : dw;
+    UiBlitRange r;
+    if (!UiBlitRangeOf(mask, w, h, dx, dy, dw, dh, W, H, s, r)) return;
+    const int xb = r.xb, xe = r.xe, yb = r.yb, ye = r.ye;
+    static std::vector<UiSample> cols, rows;
+    UiSamples(cols, xb, xe, w, s);
+    UiSamples(rows, yb, ye, h, s);
     for (int y = yb; y < ye; y++) {
-        uint16_t* row = (uint16_t*)(base + (size_t)(dy + y) * pitch);
-        float v = (y + 0.5f) / s - 0.5f;
-        int y0 = (int)floorf(v); float fy = v - y0;
-        if (y0 < 0) { y0 = 0; fy = 0; }
-        if (y0 > h - 1) y0 = h - 1;
-        int y1 = y0 + 1 < h ? y0 + 1 : y0;
-        fy = SharpFrac(fy, s);
+        const UiSample& ry = rows[y - yb];
+        uint16_t* out = (uint16_t*)(base + (size_t)(dy + y) * pitch) + dx;
+        const size_t r0 = (size_t)ry.i0 * w, r1 = (size_t)ry.i1 * w, rn = (size_t)ry.nearest * w;
+        const bool rowExact = ry.weight == 0 || ry.weight == BlendOne;
         for (int x = xb; x < xe; x++) {
-            float u = (x + 0.5f) / s - 0.5f;
-            int x0 = (int)floorf(u); float fx = u - x0;
-            if (x0 < 0) { x0 = 0; fx = 0; }
-            if (x0 > w - 1) x0 = w - 1;
-            int x1 = x0 + 1 < w ? x0 + 1 : x0;
-            fx = SharpFrac(fx, s);
-            size_t i00 = (size_t)y0 * w + x0, i01 = (size_t)y0 * w + x1;
-            size_t i10 = (size_t)y1 * w + x0, i11 = (size_t)y1 * w + x1;
-            size_t in = (size_t)(fy < 0.5f ? y0 : y1) * w + (fx < 0.5f ? x0 : x1);
-            if (!mask[in]) continue;
-            uint16_t* out = row + dx + x;
-            if (mask[in] == 4) { if (fac) *out = UiApplyTranslucent(*out, layer[in], fac[in]); continue; }
-            if (!(mask[i00] == 1 && mask[i01] == 1 && mask[i10] == 1 && mask[i11] == 1)) { *out = layer[in]; continue; }
-            uint32_t c00 = Unpack565(layer[i00]), c01 = Unpack565(layer[i01]);
-            uint32_t c10 = Unpack565(layer[i10]), c11 = Unpack565(layer[i11]);
-            int o[3];
-            for (int ch = 0; ch < 3; ch++) {
-                int sh = ch * 8;
-                float t = ((c00 >> sh) & 255) * (1 - fx) + ((c01 >> sh) & 255) * fx;
-                float b = ((c10 >> sh) & 255) * (1 - fx) + ((c11 >> sh) & 255) * fx;
-                o[ch] = (int)(t * (1 - fy) + b * fy + 0.5f);
+            const UiSample& cx = cols[x - xb];
+            const size_t in = rn + cx.nearest;
+            const uint8_t m = mask[in];
+            if (!m) continue;
+            if (m == 4) { if (fac) out[x] = UiApplyTranslucent(out[x], layer[in], fac[in]); continue; }
+            if ((rowExact && (cx.weight == 0 || cx.weight == BlendOne)) ||
+                !(mask[r0 + cx.i0] == 1 && mask[r0 + cx.i1] == 1 && mask[r1 + cx.i0] == 1 && mask[r1 + cx.i1] == 1)) {
+                out[x] = layer[in];
+                continue;
             }
-            *out = (uint16_t)((o[2] << 11) | (o[1] << 5) | o[0]);
+            out[x] = UiBlend565(layer[r0 + cx.i0], layer[r0 + cx.i1], layer[r1 + cx.i0], layer[r1 + cx.i1], cx.weight, ry.weight);
         }
     }
 }
+
+// The runs of screen pixels UiScaleBlit draws for an opaque layer (mask 0 / 1).
+static void UiDrawnSpans(std::vector<UiSpan>& spans, const uint8_t* mask, int w, int h, int dx, int dy, int dw,
+                         int dh, int W, int H, float s)
+{
+    spans.clear();
+    UiBlitRange r;
+    if (!UiBlitRangeOf(mask, w, h, dx, dy, dw, dh, W, H, s, r)) return;
+    static std::vector<UiSample> cols, rows;
+    UiSamples(cols, r.xb, r.xe, w, s);
+    UiSamples(rows, r.yb, r.ye, h, s);
+    for (int y = r.yb; y < r.ye; y++) {
+        const uint8_t* nearestRow = mask + (size_t)rows[y - r.yb].nearest * w;
+        int runStart = -1;
+        for (int x = r.xb; x < r.xe; x++) {
+            const bool drawn = nearestRow[cols[x - r.xb].nearest] != 0;
+            if (drawn && runStart < 0) runStart = x;
+            else if (!drawn && runStart >= 0) { spans.push_back({ dy + y, dx + runStart, x - runStart }); runStart = -1; }
+        }
+        if (runStart >= 0) spans.push_back({ dy + y, dx + runStart, r.xe - runStart });
+    }
+}
+
+// The enlarged interface of one area as drawn last time. The interface mostly
+// stays the same from frame to frame; then its drawn pixels are copied instead of
+// being enlarged again (without translucency the result does not depend on the
+// world below).
+struct UiEnlargedCache {
+    int x = 0, y = 0, w = 0, h = 0, dx = 0, dy = 0, dw = 0, dh = 0, W = 0, H = 0;
+    float s = 0;
+    std::vector<uint16_t> layer;
+    std::vector<uint8_t> mask;   // before the holes are filled
+    std::vector<UiSpan> spans;
+    std::vector<uint16_t> pixels;
+};
+
+static bool UiCacheMatches(const UiEnlargedCache& c, const UiArea& a, float s, int W, int H,
+                           const std::vector<uint16_t>& layer, const std::vector<uint8_t>& mask)
+{
+    return c.x == a.x && c.y == a.y && c.w == a.w && c.h == a.h && c.dx == a.dx && c.dy == a.dy &&
+           c.dw == a.dw && c.dh == a.dh && c.W == W && c.H == H && c.s == s && c.layer.size() == layer.size() &&
+           memcmp(c.layer.data(), layer.data(), layer.size() * sizeof(uint16_t)) == 0 &&
+           memcmp(c.mask.data(), mask.data(), mask.size()) == 0;
+}
+
+static void UiCacheKey(UiEnlargedCache& c, const UiArea& a, float s, int W, int H,
+                       const std::vector<uint16_t>& layer, const std::vector<uint8_t>& mask)
+{
+    c.x = a.x; c.y = a.y; c.w = a.w; c.h = a.h; c.dx = a.dx; c.dy = a.dy; c.dw = a.dw; c.dh = a.dh;
+    c.W = W; c.H = H; c.s = s;
+    c.layer = layer;
+    c.mask = mask;
+}
+
+static void UiCacheCapture(UiEnlargedCache& c, const uint8_t* base, int pitch)
+{
+    c.pixels.clear();
+    for (const UiSpan& sp : c.spans) {
+        const uint16_t* row = (const uint16_t*)(base + (size_t)sp.y * pitch) + sp.x;
+        c.pixels.insert(c.pixels.end(), row, row + sp.n);
+    }
+}
+
+static void UiCacheReplay(const UiEnlargedCache& c, uint8_t* base, int pitch)
+{
+    const uint16_t* src = c.pixels.data();
+    for (const UiSpan& sp : c.spans) {
+        memcpy((uint16_t*)(base + (size_t)sp.y * pitch) + sp.x, src, (size_t)sp.n * sizeof(uint16_t));
+        src += sp.n;
+    }
+}
+
+static UiEnlargedCache g_uiEnlarged[4];   // per entry of g_uiAreas
 
 static void UiComposite(void* canvas)
 {
@@ -3133,8 +3501,16 @@ static void UiComposite(void* canvas)
         a.dx = a.right ? W - (int)((W - a.x) * s + 0.5f) : (int)(a.x * s + 0.5f);
         a.dy = a.bottom ? H - (int)((H - a.y) * s + 0.5f) : (int)(a.y * s + 0.5f);
         if (!any) continue;
+        UiEnlargedCache& cache = g_uiEnlarged[k];
+        if (UiCacheMatches(cache, a, s, W, H, layer, mask)) {
+            UiCacheReplay(cache, base, pitch);
+            continue;
+        }
+        UiCacheKey(cache, a, s, W, H, layer, mask);
         UiFillHoles(mask.data(), a.w, a.h);
         UiScaleBlit(base, pitch, W, H, layer.data(), mask.data(), a.w, a.h, a.dx, a.dy, a.dw, a.dh, s);
+        UiDrawnSpans(cache.spans, mask.data(), a.w, a.h, a.dx, a.dy, a.dw, a.dh, W, H, s);
+        UiCacheCapture(cache, base, pitch);
     }
     g_uiLastCount = 0;
     g_uiLastTime = GetTickCount();
@@ -3249,6 +3625,27 @@ static void UiFillPatches(uint8_t* base, int pitch, int n, uint16_t colour)
     }
 }
 
+// Bounds of what the manager drew into a patch: pixels that are not black after
+// the draw over black (kept in layer) or not white after the draw over white.
+static bool UiPatchDrawnBounds(const UiPatch& p, const uint8_t* base, int pitch, UiBounds& b)
+{
+    constexpr uint16_t Black = 0x0000, White = 0xFFFF;
+    b = { p.w, p.h, 0, 0 };
+    for (int y = 0; y < p.h; y++) {
+        const uint16_t* overBlack = &p.layer[(size_t)y * p.w];
+        const uint16_t* overWhite = (const uint16_t*)(base + (size_t)(p.y + y) * pitch) + p.x;
+        auto drawnAt = [&](int x) { return overBlack[x] != Black || overWhite[x] != White; };
+        int first = 0;
+        while (first < p.w && !drawnAt(first)) first++;
+        if (first == p.w) continue;
+        int last = p.w - 1;
+        while (!drawnAt(last)) last--;
+        b.x0 = (std::min)(b.x0, first); b.x1 = (std::max)(b.x1, last + 1);
+        b.y0 = (std::min)(b.y0, y); b.y1 = y + 1;
+    }
+    return b.x1 > b.x0;
+}
+
 // The item, its shadow and the shine are partly translucent. They are drawn
 // twice, over black and over white: over black a pixel is colour * alpha, over
 // white colour * alpha + (1 - alpha), which gives both exactly. The second draw
@@ -3285,15 +3682,18 @@ static void __fastcall Hook_InvMgrDraw(void* self, void* edx, void* canvas)
     bool any[5] = {};
     for (int k = 0; k < n; k++) {
         UiPatch& p = g_invPatches[k];
-        p.mask.resize(p.under.size());
-        p.fac.resize(p.under.size());
-        for (int y = 0; y < p.h; y++) {
+        p.mask.assign(p.under.size(), 0);
+        p.fac.assign(p.under.size(), 0);
+        UiBounds drawn;
+        if (!UiPatchDrawnBounds(p, base, pitch, drawn)) continue;
+        for (int y = drawn.y0; y < drawn.y1; y++) {
             const uint16_t* row = (const uint16_t*)(base + (size_t)(p.y + y) * pitch) + p.x;
-            for (int x = 0; x < p.w; x++) {
+            for (int x = drawn.x0; x < drawn.x1; x++) {
                 size_t i = (size_t)y * p.w + x;
                 const uint16_t cb = p.layer[i], cw = row[x];
                 uint8_t m = 0, a8 = 0;
-                if (cb != 0 || cw != 0xFFFF) {
+                if (cb == cw) m = 1;
+                else if (cb != 0 || cw != 0xFFFF) {
                     // 1 - alpha per channel = (white - black) / max
                     const int t = ((cw >> 11) - (cb >> 11)) * 255 / 31 + (((cw >> 5) & 63) - ((cb >> 5) & 63)) * 255 / 63 +
                                   ((cw & 31) - (cb & 31)) * 255 / 31;
@@ -3769,7 +4169,8 @@ static void PatchHDMenus()
 // Sampling profiler (ini: Profile=1, development only). A background thread
 // samples the main thread's EIP about every millisecond and logs the hottest
 // code addresses every 10 seconds. Samples outside the game's code are also
-// attributed to the nearest game return address on the stack.
+// attributed to the nearest game return address on the stack; the patch's own
+// offsets can be resolved with a linker map (cl ... /link /MAP).
 // ---------------------------------------------------------------------------
 static DWORD g_mainThreadId = 0;
 
@@ -3793,7 +4194,7 @@ static DWORD WINAPI ProfilerThread(void*)
 {
     HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, g_mainThreadId);
     if (!th) { Log("profiler: OpenThread failed\n"); return 0; }
-    std::unordered_map<uint32_t, uint32_t> eip, caller;
+    std::unordered_map<uint32_t, uint32_t> eip, caller, patchEip;
     uint32_t total = 0, inGame = 0, inMod = 0, other = 0;
     HMODULE self = nullptr;
     GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -3814,7 +4215,8 @@ static DWORD WINAPI ProfilerThread(void*)
         total++;
         if (IsGameCode(c.Eip)) { inGame++; eip[c.Eip & ~0xFu]++; }
         else {
-            if (c.Eip >= selfLo && c.Eip < selfHi) inMod++; else other++;
+            if (c.Eip >= selfLo && c.Eip < selfHi) { inMod++; patchEip[(c.Eip - selfLo) & ~0xFu]++; }
+            else other++;
             caller[ret & ~0xFu]++;
         }
         DWORD now = GetTickCount();
@@ -3831,7 +4233,8 @@ static DWORD WINAPI ProfilerThread(void*)
             };
             dump(eip, "hottest game code (16-byte buckets)");
             dump(caller, "outside game code, by game caller");
-            eip.clear(); caller.clear(); total = inGame = inMod = other = 0;
+            dump(patchEip, "hottest patch code (offset in ddraw.dll, 16-byte buckets)");
+            eip.clear(); caller.clear(); patchEip.clear(); total = inGame = inMod = other = 0;
         }
     }
     return 0;
@@ -3914,6 +4317,9 @@ static void UseGogAddresses()
     // cheats, inventory quick clicks
     Site_CheatInput = 0x51cb10; CheatInput = 0x60ec10; Site_CheatMatch = 0x60ec66; CheatMatch = 0x718fc0;
     InvGridEventCases = 0x5d5540;
+    GameAlloc = 0x4113f0;
+    Sites_PolygonRowAlloc[0] = 0x946a67; Sites_PolygonRowAlloc[1] = 0x946a71; Sites_PolygonRowAlloc[2] = 0x946a7b;
+    Site_EffectRowFetch = 0x90c537; EffectRowFetch_Resume = 0x90c541;
     RastEdgeUV = 0; WaterSpanRow = 0; Site_MapDraw = 0; MapDraw = 0;
 
     // HD video mode (index 4, after 1280x1024 which the GOG options screen does not offer)
@@ -3940,6 +4346,9 @@ static void UseGogAddresses()
     static_assert(sizeof(gogTileBlitters) == sizeof(TileBlitters), "one GOG entry per Steam blitter");
     memcpy(TileBlitters, gogTileBlitters, sizeof(TileBlitters));
     TileCacheColCap = 0x9522ce;
+    // zoom memory
+    ShowScene = 0x51e780; ShowScene_Resume = 0x51e785; G_SceneOwner = 0xB64A28; SceneListOffset = 0x79c;
+    Game_ShowScene = (PFN_ShowScene)&Orig_ShowSceneGog;
 
     Game_Update = (PFN_Void0)Update; Game_Frame = (PFN_Void1)Frame;
     Game_CanvasInit = (PFN_Int1)CanvasInit; Game_CanvasReset = (PFN_Void0)CanvasReset;
@@ -3995,6 +4404,8 @@ static void Init()
     PatchCursorBeyondDesktop();
     PatchCheats();
     PatchInventoryDoubleClick();   // game bug fix
+    PatchPolygonRowOverread();     // game bug fix
+    PatchEffectRowOverread();      // game bug fix
     if (!g_gog) {
         char ini[MAX_PATH];
         sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);
@@ -4039,6 +4450,7 @@ static void Init()
         caretOk += PatchBranch(site, addr::TextFieldDraw, (void*)&Hook_TextFieldDraw) ? 1 : 0;
     }
     Log("text caret hooks installed: %d/%d\n", caretOk, caretSites);
+    PatchZoomMemory();
     int projOk = 0;
     for (uintptr_t site : addr::Site_ObjProject)
         projOk += PatchBranch(site, addr::ObjProject, (void*)&Hook_ObjProject) ? 1 : 0;

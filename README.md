@@ -34,6 +34,8 @@ It also fixes several bugs of the original game at modern resolutions.
 - Smooth cursor, including dragging items in the inventory and the menus; the pick-up
   shine on bonus books plays at its original speed, drawn smoothly.
 - Even frame pacing, also with a frame rate cap (`MaxFps`).
+- The zoom is kept when you enter or leave a building or look into one, separately
+  for outdoor maps and interiors.
 
 **Full HD**
 - Full HD (or any) resolution as an extra video mode, after the game's own modes.
@@ -49,12 +51,15 @@ It also fixes several bugs of the original game at modern resolutions.
 - Crash when zooming in at resolutions above 1280×720, and right after a mission loads at
   resolutions wider than 1920 or taller than 1080 pixels.
 - Holes and smeared areas in the map when zoomed out at high resolutions.
+- Rare crashes during missions, for example when an alarm goes off (the game read past
+  the end of its own buffers).
 - Quick repeated clicks in the inventory were ignored (picking up and dropping an item).
 - The cheat password changed in the Steam version: both `PYROFOREVER` and the classic
   `GONZOANDJON` work, or enable cheats with `Cheats=1`.
 
 **Performance**
 - Faster rendering of water, and of the map while the camera is still.
+- Faster interface scaling (`UIScale`), most noticeable in the inventory.
 
 Original behaviour is kept where smoothing is not possible: character animation frames,
 the 3D portraits and the animated cursor run at their original speed.

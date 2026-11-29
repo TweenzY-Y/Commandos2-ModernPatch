@@ -274,6 +274,16 @@ game's coordinates. After the mission draw the interface areas and a box around 
 game's mouse position are saved and filled black; the manager's draw is repeated over
 white (mission draw and shine step skipped) to recover alpha and premultiplied colour.
 The areas are drawn enlarged at their places, the box enlarged around the real mouse.
+Only the bounding box of what the manager actually drew (not black over black or not
+white over white) is processed; usually that is just the dragged item or nothing.
+
+Speed: the enlargement precomputes the source columns and rows once per blit, blends
+the three RGB565 channels with one integer multiplication (5-bit weights), copies pixels
+that need no blending and only covers the destination of the non-empty mask. The
+interface composite keeps the enlarged result per area (screen runs of drawn pixels);
+when an area's interface layer, mask and placement equal the previous frame's, the runs
+are copied back instead of enlarging again (the result does not depend on the world
+below, as the composite has no translucent pixels).
 
 Mission notebook / object info (`CMAManual`, vtable `0xB16F14`, state 15; draw
 `0x7a82b0` = mission, then `0x5e94c0` at `0x7a82c8`): what the notebook draws over the
@@ -294,6 +304,19 @@ still on the same screen (quick save), the previous mode is restored; otherwise 
 briefing / mission set their resolution. `CMAJuego::Activate` (`0x7abc10`) keeps 640×480
 while a mission reload is pending (byte `+9`, reload `0x447640` at `0x7abc46`) and switches
 to the game resolution afterwards.
+
+## Zoom memory
+
+Entering or leaving a building, or looking into one, shows another scene in the world
+viewer through `0x483a10` (GOG `0x51e780`; thiscall: scene index, ?, ?, x, y, scale,
+?, ?; `ret 0x20`). The scale is screen pixels per world unit (camera `+0x70`); most
+callers pass -1, which the game replaces with the scene's default (scene `+0x118`), the
+outdoor map passes its default explicitly. Scenes: list at `[0xBCEE6C]+0x7A0` (GOG
+`[0xB64A28]+0x79C`; data `+4`, count `+8`, 0x288 bytes each), kind `+0xEC` (0 = outdoor
+map); viewer: scene `+0x124`, camera `+0xDC`; main viewer `[[mission]+0x1C]+0x24`. For
+the main viewer the patch stores the zoom relative to the scene's default when the scene
+changes, separately for outdoor maps and interiors, and passes the remembered zoom when
+the caller asks for the default. The memory is reset when the mission changes.
 
 ## Diagnostics
 
@@ -362,7 +385,9 @@ the results are identical.
 
 `Profile=1` (development only) starts a thread that samples the main thread's EIP about
 every millisecond and logs the hottest game code addresses (16-byte buckets) and, for
-samples outside the game, the nearest game return address, every 10 seconds.
+samples outside the game, the nearest game return address, every 10 seconds. Samples in
+the patch itself are logged as offsets in `ddraw.dll`; build with `/link /MAP` to look
+them up.
 
 ## Performance: map background cache
 
@@ -373,6 +398,22 @@ keeps a copy of what the tick frame drew (per camera, canvas clip rectangle) and
 extra frames whose camera state (position, zoom, view size, flags) and canvas are
 identical, copies it back instead of drawing again. While the camera moves everything
 is drawn normally. Part of `Optimizations=1`.
+
+### Game bug: crash while drawing a polygon outline
+
+The polygon outline routine `0x81b340` (GOG `0x9469f0`) allocates three row buffers of
+width + 2 bytes (allocations at `0x81b3b9`, `0x81b3c3`, `0x81b3cb`; GOG `0x946a67`,
+`0x946a71`, `0x946a7b`), but its neighbour scan (`0x81b5dd`) reads index width + 2. When
+a buffer ends at the end of a memory page this is an access violation. The patch
+allocates them with 4 extra zero bytes.
+
+### Game bug: crash during an alarm
+
+The routine that turns an effect image into a sprite (row loop `0x80a790`, GOG
+`0x90c3d0`; many of them during an alarm) reads, for every non-empty pixel, the pixel
+above it at row pointer − row size. For row 0 that is memory before the image, and the
+value is used as a table index. The patch gives row 0 a copy of itself preceded by a
+row of zeros (row pointer load at `0x80a79a`, GOG `0x90c537`).
 
 ### Game bug: quick clicks ignored in the inventory
 
