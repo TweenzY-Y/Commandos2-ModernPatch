@@ -46,7 +46,8 @@ It also fixes several bugs of the original game at modern resolutions.
   the screen.
 
 **Fixes for bugs of the original game**
-- Crash when zooming in at resolutions above 1280×720.
+- Crash when zooming in at resolutions above 1280×720, and right after a mission loads at
+  resolutions wider than 1920 or taller than 1080 pixels.
 - Holes and smeared areas in the map when zoomed out at high resolutions.
 - Quick repeated clicks in the inventory were ignored (picking up and dropping an item).
 - The cheat password changed in the Steam version: both `PYROFOREVER` and the classic
@@ -133,7 +134,7 @@ during a mission (single player), or set `Cheats=1` to skip the password. Cheat 
 - Menus are 640×480 artwork and are shown with black bars (4:3).
 - Camera and object positions are shown one logic tick (40 ms) behind; unit orders and
   game timing are not affected.
-- Mainly tested at 1920×1080. At 4K or ultrawide resolutions the map can show missing
+- Mainly tested at 1920×1080 and 2560×1440. At 4K or ultrawide resolutions the map can show missing
   areas when fully zoomed out; reports from such setups are welcome.
 
 ## Troubleshooting

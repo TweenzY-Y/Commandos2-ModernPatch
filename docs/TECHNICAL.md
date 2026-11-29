@@ -53,8 +53,11 @@ in this build, so the optimizations and the map background cache are not availab
 GOG build, HD mode and map fixes: size getters `0x4ecf30`/`0x4ecf80`/`0x4ecfd0`/`0x4ed010`/
 `0x4ed070`, clamps `0x4ecf12`/`0x4ec4cf`, `SetVideoMode` `0x4546e0` (six callers), label
 `0x476110` (lookup `0x414ef0` at `0x47614a`), steps `0x476374`, `0x476b7e`, `0x476d28`
-(previous) and `0x476c60`, `0x476deb` (next); map blitters `0x95ef80`/`0x95f7f0` (called at
-`0x953c15`/`0x953c22`), tile cache cap `0x9522ce`.
+(previous) and `0x476c60`, `0x476deb` (next); map blitters (dispatchers `0x953890` scaled,
+`0x953c50` zoom 1.0, picked at `0x953ea0`): `0x95ef80`/`0x95f7f0`/`0x95c140` (called at
+`0x953c15`/`0x953c22`/`0x953bdb`) and `0x958e20`/`0x95dc70`/`0x95e4b0` (called at
+`0x953e34`/`0x953e68`/`0x953e75`), tile cache cap `0x9522ce`; `WindowFromPoint` IAT
+`0xBAAC18`, called at `0x402411`/`0x40eecd`.
 
 ## Main loop
 
@@ -183,16 +186,26 @@ had it are moved to mode 4 once (`HDModeMigrated` in the ini). Menus are fixed 6
 — its draw (`0x7aaec0`) and the menu layout (`0x7ae010`) already centre a 640×480 menu
 on larger screens.
 
-### Game bug: crash when zooming at high resolutions
+### Game bug: crash at high resolutions
 
-With a zoom other than 1.0 the map background is drawn by the scaled blitters
-`0x856880` / `0x856ea0` (called from `0x857570` at `0x857851` / `0x85788f`; zoom 1.0
-uses `0x854440`). They split the source area into 64×64 tiles and keep one entry per
-tile column/row in fixed stack arrays: 24 columns (`esp+0x64`, 12-byte entries) and 22
-rows (`esp+0x188`, 16-byte entries). At 1920×1080 a zoomed view spans ~28 columns, the
-array overflows and the game crashes (also without the rest of the patch; 1280×720 stays
-below the limit). The patch hooks both call sites and splits large blits into rectangles
-of at most 16 tiles per side:
+The camera's map draw picks a blit dispatcher by zoom at `0x857b36`: `0x857570` for a
+zoom other than 1.0, `0x8578c0` for zoom 1.0. Each dispatcher calls one of three
+blitters, depending on the lighting:
+
+| Dispatcher | Blitters | Call sites |
+|---|---|---|
+| scaled `0x857570` | `0x856880`, `0x856ea0`, `0x854440` | `0x857851`, `0x85788f`, `0x8577ea` |
+| zoom 1.0 `0x8578c0` | `0x851420`, `0x8553f0`, `0x855c40` | `0x857a26`, `0x857a88`, `0x857ac8` |
+
+They split the source area into 64×64 tiles and keep per-tile bookkeeping in arrays of
+a fixed size. The scaled blitters keep one entry per tile column/row on the stack: 24
+columns (`esp+0x64`, 12-byte entries) and 22 rows (`esp+0x188`, 16-byte entries). All of
+them fill a row of tile pointers at `0xC10248` (fill functions `0x84b9f0` / `0x848000`).
+At 1920×1080 a zoomed view spans ~28 columns and the game crashes when zooming in; from
+2560 pixels wide or 1440 high it crashes already at zoom 1.0, right after a mission
+loads (also without the rest of the patch). The patch hooks all six call sites and
+splits large blits into rectangles of at most 16 tiles per side (the zoom-1.0 blitters
+draw one source pixel per screen pixel):
 
 ```
 bool Blit(uint16_t* dst, int pitchPx, float srcX, float srcY, int w, int h, uint32_t extra)
@@ -202,6 +215,16 @@ bool Blit(uint16_t* dst, int pitchPx, float srcX, float srcY, int w, int h, uint
 source pixels per world unit; note that the function pushes `ecx` early, so its own
 `[esp+...]` argument references are shifted by 4). This fix is applied whenever the
 build check passes, independent of `Enabled`.
+
+### Cursor stops before the screen edge
+
+The game only takes the mouse position while `WindowFromPoint(cursor)` returns its window
+(arrow poll `0x402e00`, call at `0x402e51`; mouse input at `0x8eda0b`). cnc-ddraw reports
+the cursor in game pixels, so with a game resolution larger than the desktop (the image
+is scaled down) the point leaves the real screen before the game's right and bottom
+edge and the cursor stops there in missions. The patch replaces both calls: while the
+game window is in the foreground, points inside the current video mode (`0x8ed510`)
+belong to the game window.
 
 ### Game bug: holes in the map when zoomed out
 

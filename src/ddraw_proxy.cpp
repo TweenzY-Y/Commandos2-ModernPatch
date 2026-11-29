@@ -14,7 +14,7 @@
 // menu (Ctrl+Shift+F10). See README.md and docs/TECHNICAL.md.
 
 #define MOD_NAME "Commandos2-ModernPatch"   // ini/log/folder name in the game directory
-#define MOD_VERSION "1.5.0"
+#define MOD_VERSION "1.5.1"
 
 #include <windows.h>
 #include <mmsystem.h>
@@ -1697,6 +1697,8 @@ static int g_pauseDX = 0, g_pauseDY = 0, g_pauseDW = 0, g_pauseDH = 0;
 
 typedef int(__fastcall* PFN_SurfLock)(void* surf, void* edx, void* out);
 typedef void(__fastcall* PFN_GetScreenSize)(void* self, void* edx, int* out);
+struct VideoMode { int w, h, bpp; uint8_t flag; uint8_t pad[3]; };
+typedef int(__fastcall* PFN_VideoMode)(void* self, void* edx, void* mode);
 
 static uint16_t* LockSurface(uintptr_t surf, int* pitchPx)
 {
@@ -2121,13 +2123,14 @@ static BOOL WINAPI Hook_GetCursorPos(POINT* p)
     return r;
 }
 
-static void PatchIndirectToDirect(uintptr_t at, uint8_t modrm, uint8_t newOp, void* target)
+static bool PatchIndirectToDirect(uintptr_t at, uint8_t modrm, uint8_t newOp, void* target,
+                                  uintptr_t iat = addr::IAT_GetCursorPos)
 {
-    if (!at) return;
+    if (!at) return false;
     uint8_t* p = (uint8_t*)at;
-    if (p[0] != 0xFF || p[1] != modrm || *(uint32_t*)(p + 2) != addr::IAT_GetCursorPos) {
-        Log("cursor patch @%08X: unexpected bytes\n", (unsigned)at);
-        return;
+    if (p[0] != 0xFF || p[1] != modrm || *(uint32_t*)(p + 2) != iat) {
+        Log("indirect call patch @%08X: unexpected bytes\n", (unsigned)at);
+        return false;
     }
     DWORD old;
     VirtualProtect(p, 6, PAGE_EXECUTE_READWRITE, &old);
@@ -2136,6 +2139,44 @@ static void PatchIndirectToDirect(uintptr_t at, uint8_t modrm, uint8_t newOp, vo
     p[5] = 0x90;
     VirtualProtect(p, 6, old, &old);
     FlushInstructionCache(GetCurrentProcess(), p, 6);
+    return true;
+}
+
+// The game only takes the mouse position while WindowFromPoint(cursor) is its
+// window (Steam 0x402e51 arrow poll, 0x8eda0b mouse input). cnc-ddraw reports the
+// cursor in game pixels, so with a game resolution above the desktop's (scaled
+// down) the point leaves the real screen before the game's right / bottom edge
+// and the cursor stops there. Points inside the game resolution belong to the
+// game window while it is in the foreground.
+namespace addr {
+    static uintptr_t IAT_WindowFromPoint = 0xC19DFC;
+    static uintptr_t Sites_WindowFromPoint[] = { 0x402e51, 0x8eda0b };
+}
+constexpr uint8_t kModrmCallIndirect = 0x15, kOpCallRel32 = 0xE8;
+
+static bool PointInGameResolution(POINT pt)
+{
+    void* video = *(void**)addr::G_Video;
+    if (!video) return false;
+    VideoMode mode = {};
+    ((PFN_VideoMode)addr::GetScreenSize)(video, nullptr, &mode);
+    return pt.x >= 0 && pt.y >= 0 && pt.x < mode.w && pt.y < mode.h;
+}
+
+static HWND WINAPI Hook_WindowFromPoint(POINT pt)
+{
+    HWND hit = (*(HWND(WINAPI**)(POINT))addr::IAT_WindowFromPoint)(pt);
+    if (hit == g_gameWnd || !g_gameWnd || GetForegroundWindow() != g_gameWnd) return hit;
+    return PointInGameResolution(pt) ? g_gameWnd : hit;
+}
+
+static void PatchCursorBeyondDesktop()
+{
+    bool ok = true;
+    for (uintptr_t site : addr::Sites_WindowFromPoint)
+        ok &= PatchIndirectToDirect(site, kModrmCallIndirect, kOpCallRel32, (void*)&Hook_WindowFromPoint,
+                                    addr::IAT_WindowFromPoint);
+    Log("cursor beyond the desktop size: %s\n", ok ? "ok" : "FAILED");
 }
 
 static bool InstallCursorHooks();
@@ -2199,33 +2240,42 @@ static bool InstallCursorHooks()
 }
 
 // ---------------------------------------------------------------------------
-// Game bug at high resolutions: the scaled map-background blitters 0x856880 and
-// 0x856ea0 split the source area into 64x64 tiles and store one entry per tile
-// column / row in fixed stack arrays (24 columns at esp+0x64, 22 rows at
-// esp+0x188). A large screen (e.g. 1920x1080) combined with zoom needs more
-// tiles than that, the arrays overflow and the game crashes. Large blits are
+// Game bug at high resolutions: the map-background blitters split the source
+// area into 64x64 tiles and keep per-tile bookkeeping in fixed-size arrays (the
+// scaled ones 0x856880 / 0x856ea0: 24 columns at esp+0x64, 22 rows at esp+0x188;
+// all of them: a row of tile pointers at 0xC10248). A large screen needs more
+// tiles than that (zoomed in at 1920x1080, or already at zoom 1 from 2560 pixels
+// wide / 1440 high), the arrays overflow and the game crashes. Large blits are
 // split into rectangles that each fit.
 //
-// Signature (thiscall, ret 0x1c; the function pushes ecx early, which shifts
-// its own [esp+...] argument references by 4):
+// The camera's map draw picks a dispatcher by zoom (Steam 0x857b36: 0x857570
+// scaled, 0x8578c0 at zoom 1; GOG 0x953ea0: 0x953890 / 0x953c50), and each
+// dispatcher one blitter per lighting variant. Signature of all of them
+// (thiscall, ret 0x1c):
 //   bool Blit(uint16_t* dst, int pitchPx, float srcX, float srcY, int w, int h, uint32_t extra)
-// this+0x30 = source pixels per screen pixel, this+0x20 = source pixels per
-// world unit (srcX/srcY are world units). 'extra' is passed through unchanged.
+// this+0x30 = source pixels per screen pixel (scaled blitters; 1 for the others),
+// this+0x20 = source pixels per world unit (srcX/srcY are world units). 'extra'
+// is passed through unchanged.
 // ---------------------------------------------------------------------------
+struct TileBlitter {
+    uintptr_t fn, site;
+    bool scaled;
+};
 namespace addr {
-    static uintptr_t TileBlit       = 0x856880;
-    static uintptr_t TileBlitBlend  = 0x856ea0;
-    static uintptr_t Site_TileBlit      = 0x857851;
-    static uintptr_t Site_TileBlitBlend = 0x85788f;
-    static uintptr_t TileCacheColCap    = 0x8587ce;
+    static TileBlitter TileBlitters[] = {
+        { 0x856880, 0x857851, true },  { 0x856ea0, 0x85788f, true },  { 0x854440, 0x8577ea, true },
+        { 0x851420, 0x857a26, false }, { 0x8553f0, 0x857a88, false }, { 0x855c40, 0x857ac8, false },
+    };
+    static uintptr_t TileCacheColCap = 0x8587ce;
 }
 typedef uint32_t(__fastcall* PFN_TileBlit)(void* self, void* edx, uint16_t* dst, int pitch,
     float srcX, float srcY, int w, int h, uint32_t extra);
 
-static uint32_t SplitTileBlit(PFN_TileBlit orig, void* self, uint16_t* dst, int pitch,
+static uint32_t SplitTileBlit(const TileBlitter& blitter, void* self, uint16_t* dst, int pitch,
     float srcX, float srcY, int w, int h, uint32_t extra)
 {
-    const float step = *(float*)((uintptr_t)self + 0x30);   // source px per screen px
+    const PFN_TileBlit orig = (PFN_TileBlit)blitter.fn;
+    const float step = blitter.scaled ? *(float*)((uintptr_t)self + 0x30) : 1.0f;   // source px per screen px
     const float pxPerUnit = *(float*)((uintptr_t)self + 0x20);
     const float maxSrc = 64.0f * 16;                         // keep each call well within the arrays
     int chunk = (step > 0) ? (int)(maxSrc / step) : w;
@@ -2269,20 +2319,76 @@ static void RecordBlit(uint32_t fn, void* self, uint16_t* dst, int pitch, float 
           g_surfBase, g_surfPitch, g_surfW, g_surfH, g_tick };
 }
 
+constexpr LONG kMaxLoggedCrashes = 3;
+constexpr uint32_t kGameCodeBegin = 0x401000, kGameCodeEnd = 0xAE8000;
+constexpr int kStackScanDwords = 2048, kMaxLoggedReturnAddresses = 24;
+
+static bool IsGameCode(uint32_t a) { return a >= kGameCodeBegin && a < kGameCodeEnd; }
+
+static HMODULE ModuleOf(uint32_t a)
+{
+    HMODULE m = nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       (LPCSTR)(uintptr_t)a, &m);
+    return m;
+}
+
+static bool IsOwnModule(uint32_t a) { return ModuleOf(a) == ModuleOf((uint32_t)(uintptr_t)&IsOwnModule); }
+
+static const char* ModuleNameOf(uint32_t a)
+{
+    static char name[MAX_PATH];
+    HMODULE m = ModuleOf(a);
+    if (!m || !GetModuleFileNameA(m, name, sizeof(name))) return "?";
+    const char* slash = strrchr(name, '\\');
+    return slash ? slash + 1 : name;
+}
+
+// No frame pointers in the game, so list stack values that point into its code
+// right after a call instruction (likely return addresses, newest first).
+static bool FollowsCall(uint32_t a)
+{
+    const uint8_t* p = (const uint8_t*)(uintptr_t)a;
+    return p[-5] == 0xE8 || (p[-6] == 0xFF && (p[-5] & 0x38) == 0x10) || (p[-2] == 0xFF && (p[-1] & 0x38) == 0x10) ||
+           (p[-3] == 0xFF && (p[-2] & 0x38) == 0x10);
+}
+
+static void LogGameReturnAddresses(const uint32_t* esp)
+{
+    char line[1024];
+    int len = sprintf_s(line, "stack:"), found = 0;
+    __try {
+        for (int i = 0; i < kStackScanDwords && found < kMaxLoggedReturnAddresses; i++) {
+            uint32_t v = esp[i];
+            if (!IsGameCode(v) || !FollowsCall(v)) continue;
+            len += sprintf_s(line + len, sizeof(line) - len, " %06X(+%X)", v, i * 4);
+            found++;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    Log("%s\n", line);
+}
+
 static LONG CALLBACK CrashVeh(EXCEPTION_POINTERS* e)
 {
     static LONG done = 0;
     if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    static LONG foreignLogged = 0;
     uint32_t eip = (uint32_t)e->ContextRecord->Eip;
-    if (eip < 0x401000 || eip >= 0xAE8000) return EXCEPTION_CONTINUE_SEARCH;   // only the game's own code
-    if (InterlockedIncrement(&done) > 3) return EXCEPTION_CONTINUE_SEARCH;
+    // Faults in other modules are logged too (some, like probes under __try, are
+    // handled later and harmless), but never in this DLL, which probes memory itself.
+    if (!IsGameCode(eip)) {
+        if (IsOwnModule(eip) || InterlockedIncrement(&foreignLogged) > kMaxLoggedCrashes)
+            return EXCEPTION_CONTINUE_SEARCH;
+    } else if (InterlockedIncrement(&done) > kMaxLoggedCrashes) return EXCEPTION_CONTINUE_SEARCH;
     CONTEXT* c = e->ContextRecord;
-    Log("\n*** CRASH: access violation at %08X (%s %08X) ***\n", eip,
+    Log("\n*** CRASH: access violation at %08X in %s (%s %08X) ***\n", eip, ModuleNameOf(eip),
         e->ExceptionRecord->ExceptionInformation[0] ? "write" : "read",
         (unsigned)e->ExceptionRecord->ExceptionInformation[1]);
     Log("eax=%08X ebx=%08X ecx=%08X edx=%08X esi=%08X edi=%08X ebp=%08X esp=%08X\n",
         (unsigned)c->Eax, (unsigned)c->Ebx, (unsigned)c->Ecx, (unsigned)c->Edx, (unsigned)c->Esi,
         (unsigned)c->Edi, (unsigned)c->Ebp, (unsigned)c->Esp);
+    LogGameReturnAddresses((const uint32_t*)c->Esp);
     LONG pos = g_blitRingPos;
     for (int i = 15; i >= 0; i--) {
         const BlitRec& r = g_blitRing[(pos - i) & 63];
@@ -2312,17 +2418,28 @@ static void NoteFrameSurface(void* canvas)
     __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
+template <size_t Index>
 static uint32_t __fastcall Hook_TileBlit(void* self, void* edx, uint16_t* dst, int pitch,
     float srcX, float srcY, int w, int h, uint32_t extra)
 {
-    RecordBlit(0x856880, self, dst, pitch, srcX, srcY, w, h, extra);
-    return SplitTileBlit((PFN_TileBlit)addr::TileBlit, self, dst, pitch, srcX, srcY, w, h, extra);
+    const TileBlitter& blitter = addr::TileBlitters[Index];
+    RecordBlit((uint32_t)blitter.fn, self, dst, pitch, srcX, srcY, w, h, extra);
+    return SplitTileBlit(blitter, self, dst, pitch, srcX, srcY, w, h, extra);
 }
-static uint32_t __fastcall Hook_TileBlitBlend(void* self, void* edx, uint16_t* dst, int pitch,
-    float srcX, float srcY, int w, int h, uint32_t extra)
+
+static void* const kTileBlitHooks[] = {
+    (void*)&Hook_TileBlit<0>, (void*)&Hook_TileBlit<1>, (void*)&Hook_TileBlit<2>,
+    (void*)&Hook_TileBlit<3>, (void*)&Hook_TileBlit<4>, (void*)&Hook_TileBlit<5>,
+};
+static_assert(sizeof(kTileBlitHooks) / sizeof(kTileBlitHooks[0]) ==
+              sizeof(addr::TileBlitters) / sizeof(addr::TileBlitters[0]), "one hook per tile blitter");
+
+static bool PatchTileBlitters()
 {
-    RecordBlit(0x856ea0, self, dst, pitch, srcX, srcY, w, h, extra);
-    return SplitTileBlit((PFN_TileBlit)addr::TileBlitBlend, self, dst, pitch, srcX, srcY, w, h, extra);
+    bool ok = true;
+    for (size_t i = 0; i < sizeof(kTileBlitHooks) / sizeof(kTileBlitHooks[0]); i++)
+        ok &= PatchBranch(addr::TileBlitters[i].site, addr::TileBlitters[i].fn, kTileBlitHooks[i]);
+    return ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -2637,8 +2754,6 @@ static void PatchPerformance()
         ok &= PatchJmp(addr::WaterSpanRow, prologSpan, sizeof(prologSpan), (void*)&Fast_WaterSpanRow);
     Log("rasterizer optimizations: %s%s\n", ok ? "ok" : "FAILED", badSpan ? " (water spans NOT replaced)" : "");
 }
-
-static bool IsGameCode(uint32_t a) { return a >= 0x401000 && a < 0xAE8000; }
 
 // ---------------------------------------------------------------------------
 // Map background cache. The camera's map draw 0x7e7de0 (thiscall(canvas, ctx),
@@ -3334,8 +3449,7 @@ static void PatchCheats()
 
 static void PatchTileBlitOverflow()
 {
-    bool ok = PatchBranch(addr::Site_TileBlit, addr::TileBlit, (void*)&Hook_TileBlit);
-    ok &= PatchBranch(addr::Site_TileBlitBlend, addr::TileBlitBlend, (void*)&Hook_TileBlitBlend);
+    bool ok = PatchTileBlitters();
     Log("map background tile-array overflow fix: %s\n", ok ? "ok" : "FAILED");
     // The map tile cache (set up at 0x858730) holds (screen tiles + 1) * zoom-out
     // factor columns, capped at 24 (mov eax, 0x18 at 0x8587ce) to match the blitter
@@ -3581,11 +3695,9 @@ static void __fastcall Hook_LoadScreenBeginGeneric(void* self, void* edx, uint32
     LoadScreenMode640();
     ((PFN_Void1)addr::LoadScreenBeginGeneric)(self, edx, (void*)(uintptr_t)kind);
 }
-struct VideoMode { int w, h, bpp; uint8_t flag; uint8_t pad[3]; };
 static VideoMode g_modeBeforeLoadScreen;
 static bool g_loadScreenSwitched = false;
 static int g_stateBeforeLoadScreen = -1;
-typedef int(__fastcall* PFN_VideoMode)(void* self, void* edx, void* mode);
 static void LoadScreenMode640()
 {
     uintptr_t j = *(uintptr_t*)addr::G_Juego;
@@ -3786,6 +3898,7 @@ static void UseGogAddresses()
     Site_MenuLayoutSz = 0x47acb6; Site_PauseLayout = 0x4642d0; MenuLayout = 0x47aca0; GetScreenSize = 0x40ee50;
     SurfLock = 0x42feb0; SurfUnlock = 0x42fee0; Site_PauseBackdrop = 0x4641f0; Blit = 0x4325c0;
     Sites_GetCursorPos[0] = 0x415288; Sites_GetCursorPos[1] = 0x40eeb7; Thunk_GetCursorPos = 0x404d88;
+    IAT_WindowFromPoint = 0xBAAC18; Sites_WindowFromPoint[0] = 0x402411; Sites_WindowFromPoint[1] = 0x40eecd;
     Site_PauseActivateHeight = 0x46427d; MenuHeightFixed = 0x4ed060;
     Site_PauseActivateWidth = 0x464289; MenuWidthFixed = 0x4ed050;
     ScreenSetMode = 0x474f60; Site_MissionActivateMode = 0x464e9d;
@@ -3820,7 +3933,12 @@ static void UseGogAddresses()
     StepSites[4] = { 0x476deb, 0x476e00, true, false };
     g_modeH[3] = 1024;   // mode 3 is 1280x1024 in this build
     // map background: tile-array overflow and tile cache cap (game bugs at high resolutions)
-    TileBlit = 0x95ef80; TileBlitBlend = 0x95f7f0; Site_TileBlit = 0x953c15; Site_TileBlitBlend = 0x953c22;
+    const TileBlitter gogTileBlitters[] = {
+        { 0x95ef80, 0x953c15, true },  { 0x95f7f0, 0x953c22, true },  { 0x95c140, 0x953bdb, true },
+        { 0x958e20, 0x953e34, false }, { 0x95dc70, 0x953e68, false }, { 0x95e4b0, 0x953e75, false },
+    };
+    static_assert(sizeof(gogTileBlitters) == sizeof(TileBlitters), "one GOG entry per Steam blitter");
+    memcpy(TileBlitters, gogTileBlitters, sizeof(TileBlitters));
     TileCacheColCap = 0x9522ce;
 
     Game_Update = (PFN_Void0)Update; Game_Frame = (PFN_Void1)Frame;
@@ -3874,6 +3992,7 @@ static void Init()
     g_seqAddr[0] = addr::SeqDraw_Continue; g_seqAddr[1] = addr::SeqDraw_DrawOnly; g_seqAddr[2] = addr::SeqDraw_Exit;
     PatchHDMode();
     PatchTileBlitOverflow();   // game bug fix, needed for resolutions above 1280x720
+    PatchCursorBeyondDesktop();
     PatchCheats();
     PatchInventoryDoubleClick();   // game bug fix
     if (!g_gog) {
