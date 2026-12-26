@@ -1,0 +1,213 @@
+// x86 console test of the redesigned menu's layout, mouse mapping and pixel
+// conversion. The game is not started; DllMain is never invoked.
+#include "../src/ddraw_proxy.cpp"
+
+static int g_failed = 0;
+#define CHECK(c) do { if (!(c)) { printf("FAILED line %d: %s\n", __LINE__, #c); g_failed++; } } while (0)
+
+static bool LoadText(const char* text, HdMenuArt& art)
+{
+    char dir[MAX_PATH], path[MAX_PATH];
+    GetTempPathA(MAX_PATH, dir);
+    GetTempFileNameA(dir, "c2m", 0, path);
+    FILE* f = nullptr;
+    fopen_s(&f, path, "wb");
+    if (!f) return false;
+    fputs(text, f);
+    fclose(f);
+    bool ok = LoadMenuLayout(path, art);
+    DeleteFileA(path);
+    return ok;
+}
+
+int main(int argc, char** argv)
+{
+    const char* good = "[screen]\nsize=1920,1080\n[text]\nsize=27\nfont=Test Face\n[label]\nrect=760,380,1160,418\n"
+                       "[control0]\nto=714,377,758,421\nfrom=202,138\n[control1]\nto=625,477,1295,527\nfrom=320,202\n";
+    HdMenuArt art;
+    CHECK(LoadText(good, art));
+    CHECK(art.controls.size() == 2 && art.w == 1920 && art.h == 1080 && !strcmp(art.face, "Test Face"));
+
+    // Every edge of a control maps to its original; one pixel outside does nothing.
+    POINT p = HdToOriginal(art, 625, 477);
+    CHECK(p.x == 320 && p.y == 202);
+    p = HdToOriginal(art, 1294, 526);
+    CHECK(p.x == 320 && p.y == 202);
+    p = HdToOriginal(art, 1295, 526);
+    CHECK(p.x == kNoControl.x && p.y == kNoControl.y);
+    p = HdToOriginal(art, 736, 399);
+    CHECK(p.x == 202 && p.y == 138);
+    CHECK(HdControlAt(art, -1, -1) == -1);
+
+    HdMenuArt bad;
+    CHECK(!LoadText("", bad));
+    CHECK(!LoadText("[screen]\nsize=1920,1080\n[text]\nsize=9\n", bad));                       // no controls
+    CHECK(!LoadText("[screen]\nsize=1920,1080\n[text]\nsize=9\n"
+                    "[control0]\nto=1900,0,1921,10\nfrom=1,1\n", bad));                                        // off screen
+    CHECK(!LoadText("[screen]\nsize=1920,1080\n[text]\nsize=9\n"
+                    "[control0]\nto=0,0,10,10\nfrom=640,1\n", bad));                                           // outside 640x480
+
+    // Sliders: both ends and the pin's place agree in the two layouts.
+    const char* sliders = "[screen]\nsize=1920,1080\n[text]\nsize=27\n[thumb]\nsize=64,76\ncenter=32,36\n"
+                          "[slider0]\nto=1042,322,1554,382\nfrom=354,610,123\nfield=204\n";
+    HdMenuArt sl;
+    CHECK(LoadText(sliders, sl));
+    CHECK(sl.sliders.size() == 1 && sl.controls.empty() && sl.sliders[0].value.right == 0);
+    CHECK(HdSliderAt(sl, 1042, 322) == 0 && HdSliderAt(sl, 1553, 381) == 0 && HdSliderAt(sl, 1554, 381) == -1);
+    p = SliderToOriginal(sl.sliders[0], 1042);
+    CHECK(p.x == 354 && p.y == 123);
+    p = SliderToOriginal(sl.sliders[0], 1553);
+    CHECK(p.x == 609);
+    p = SliderToOriginal(sl.sliders[0], -5000);
+    CHECK(p.x == 0);
+    p = SliderToOriginal(sl.sliders[0], 5000);
+    CHECK(p.x == 639);
+    // Dragging the pin to where a value is drawn gives that value back (the game's formula, 0x8859f1).
+    for (int v = 0; v <= 100; v++) {
+        double ox = 354 + 25 + 206.0 * v / 100;
+        int back = SliderToOriginal(sl.sliders[0], SliderFromOriginal(sl.sliders[0], ox)).x;
+        CHECK(abs((int)floor((back - 354 - 25) * 100 / 206.0 + 0.5) - v) <= 1);
+    }
+    // The mod's own On/Off slider: the pin goes to the side of the mouse.
+    const char* own = "[screen]\nsize=1920,1080\n[text]\nsize=27\n[thumb]\nsize=64,76\ncenter=32,36\n"
+                      "[control0]\nto=0,0,10,10\nfrom=1,1\n[enemyview]\nto=1028,882,1416,942\npins=1182,1262\n";
+    HdMenuArt ev;
+    CHECK(LoadText(own, ev) && ev.enemyViewPins[1] == 1262);
+    g_cfg.enemyView = true;     // no change: nothing is written
+    CHECK(EnemyViewSlider(ev, WM_LBUTTONDOWN, MAKELPARAM(1100, 900)) && g_cfg.enemyView && g_enemyViewDragged);
+    CHECK(!EnemyViewSlider(ev, WM_MOUSEMOVE, MAKELPARAM(1200, 300)));
+    CHECK(EnemyViewSlider(ev, WM_LBUTTONUP, MAKELPARAM(1200, 300)) && !g_enemyViewDragged);
+    CHECK(!EnemyViewSlider(ev, WM_LBUTTONDOWN, MAKELPARAM(1100, 800)) && !EnemyViewSlider(ev, WM_LBUTTONUP, MAKELPARAM(1300, 900)) && g_cfg.enemyView);
+    HdMenuArt bad2;
+    CHECK(!LoadText("[screen]\nsize=1920,1080\n[text]\nsize=27\n[thumb]\nsize=64,76\ncenter=32,36\n"
+                    "[slider0]\nto=1042,322,1554,382\nfrom=354,610,123\nfield=300\n", bad2));               // not a child window
+    CHECK(!LoadText("[screen]\nsize=1920,1080\n[text]\nsize=27\n"
+                    "[slider0]\nto=1042,322,1554,382\nfrom=354,610,123\nfield=204\n", bad2));               // no pin
+
+    // Animation: one 4x2 part at (1,1) of an 8x4 screen, two frames.
+    HdMenuArt an;
+    an.w = 8; an.h = 4;
+    const uint16_t A2 = 'C' | '2' << 8, HA = 'H' | 'A' << 8;
+    const std::vector<uint16_t> anim = { A2, HA, 8, 4, 1,   1, 1, 4, 2, 2,
+                                         4, 0, 0, 0,                                  // nothing changes
+                                         16, 0, 2, 1, 1, 7, 1, 1, 8,  0 };            // pixels 1 and 3 of the first row
+    an.anim = anim;
+    CHECK(ParseMenuAnim(an) && an.animParts.size() == 1 && an.animParts[0].frames.size() == 2);
+    uint16_t canvas[4 * 10] = {};
+    DrawAnimPart(an, an.animParts[0], 0, canvas, 10);
+    for (uint16_t c : canvas) CHECK(c == 0);
+    DrawAnimPart(an, an.animParts[0], 1, canvas, 10);
+    for (int i = 0; i < 40; i++) CHECK(canvas[i] == (i == 12 ? 7 : i == 14 ? 8 : 0));
+    // Damaged files are refused: every truncation, a run past the edge, another screen size.
+    for (size_t n = 0; n < anim.size(); n++) {
+        an.anim.assign(anim.begin(), anim.begin() + n);
+        CHECK(!ParseMenuAnim(an));
+    }
+    an.anim = anim; an.anim[17] = 4;
+    CHECK(!ParseMenuAnim(an));
+    an.anim = anim; an.anim[2] = 9;
+    CHECK(!ParseMenuAnim(an));
+    // Back and forth, like the game.
+    const int frames[] = { 0, 1, 2, 2, 1, 0, 0, 1 };
+    for (int i = 0; i < 8; i++) CHECK(AnimFrame(i + 0.9f, 3) == frames[i]);
+    CHECK(AnimFrame(-1, 3) == 0 && AnimFrame(NAN, 3) == 0);
+
+    // The mouse keeps its place on the screen when the display mode changes.
+    p = ScalePoint(POINT{ 1000, 586 }, 1920, 1080, 640, 480);
+    CHECK(p.x == 333 && p.y == 260);
+    p = ScalePoint(p, 640, 480, 1920, 1080);
+    CHECK(abs(p.x - 1000) <= 3 && abs(p.y - 586) <= 3);
+    p = ScalePoint(POINT{ 1919, 1079 }, 1920, 1080, 640, 480);
+    CHECK(p.x == 639 && p.y == 479);
+
+    // The inactive screen must leave the mouse alone.
+    int x = 700, y = 500;
+    CHECK(!MenuHdMapPoint(x, y) && x == 700 && y == 500);
+
+    // Bottom-up BGR rows with padding; pure colours survive, mid grey keeps its level.
+    const uint8_t two[16] = { 0, 0, 255, 0, 0, 255, 0, 0,   255, 255, 255, 0, 0, 0, 0, 0 };
+    std::vector<uint16_t> px = DitherTo565(two, 8, 2, 2);
+    CHECK(px[0] == 0xFFFF && px[1] == 0 && px[2] == 0xF800 && px[3] == 0xF800);
+    std::vector<uint8_t> grey(64 * 64 * 3, 100);
+    double sum = 0;
+    for (uint16_t c : DitherTo565(grey.data(), 64 * 3, 64, 64)) sum += (c >> 11) * 8;
+    CHECK(fabs(sum / (64 * 64) - 100) < 1.0);
+
+    // Key mapping.
+    const KeyMap def = ParseKeyMap(
+        "[\r\n  .RANGOS_JOYSTICK ( 1 2 )\r\n  (\r\n    ( SCROLL_UP ( KEY_UP ) )\r\n    ( SCROLL_LEFT ( KEY_LEFT ) )\r\n"
+        "    ( CAMARA_LEFT ( KEY_ALT KEY_LEFT ) )\r\n    ( CAMARA_UP ( KEY_ALT KEY_UP ) )\r\n"
+        "    ( VEHICULO_LEFT ( KEY_LEFT ) )\r\n    ( BOTON_CUCHILLO ( KEY_A ) )\r\n    ( BOTON_RIFLE ( KEY_A ) )\r\n"
+        "    ( BOTON_PISTOLA ( KEY_G ) )\r\n    ( BOTON_DETECTOR ( KEY_D ) )\r\n    ( BOTON_BOMBA ( KEY_Y ) )\r\n"
+        "    ( BOTON_ESCALA ( KEY_E ) )\r\n    ( BOTON_MINA ( KEY_O ) )\r\n    ( OJO ( KEY_O ) )\r\n"
+        "    ( BOTON_ROPA ( KEY_U ) )\r\n    ( BOTON_ROPA ( KEY_U ) )\r\n    ( PINTAR_SONIDOS ( KEY_ALT KEY_S ) )\r\n  )\r\n]\r\n");
+    CHECK(def.bindings.size() == 16 && KeyMapPreset(def) == PresetClassic);
+    CHECK(KeyMapText(ParseKeyMap(KeyMapText(def))) == KeyMapText(def));
+    const KeyMap wasd = MakePreset(def, PresetWasd), esdf = MakePreset(def, PresetEsdf);
+    CHECK(KeyMapPreset(wasd) == PresetWasd && KeyMapPreset(esdf) == PresetEsdf);
+    CHECK(wasd.bindings.size() == 20);
+    CHECK(ActionKey(wasd, "BOTON_CUCHILLO") == 'Q' && ActionKey(esdf, "BOTON_CUCHILLO") == 'A');
+    CHECK(ActionKey(wasd, "BOTON_DETECTOR") == (KeyAlt | 'Y') && ActionKey(wasd, "BOTON_ESCALA") == (KeyAlt | 'E'));
+    CHECK(KeyMapText(wasd).find("( VEHICULO_LEFT ( KEY_A ) )") != std::string::npos);
+    CHECK(KeyMapText(wasd).find("( CAMARA_LEFT ( KEY_ALT KEY_A ) )") != std::string::npos && ActionKey(wasd, "PINTAR_SONIDOS") == (KeyAlt | 'S'));
+    CHECK(KeyMapText(esdf).find("( CAMARA_LEFT ( KEY_ALT KEY_S ) )") != std::string::npos && ActionKey(esdf, "PINTAR_SONIDOS") == (KeyAlt | 'N'));
+    CHECK(KeyMapText(wasd).find("( BOTON_DETECTOR ( KEY_ALT KEY_Y ) )") != std::string::npos);
+
+    // Two commandos: the first has the knife and the mine, the second the rifle; the rest is common.
+    const std::map<std::string, unsigned> owners = { { "BOTON_CUCHILLO", 1 }, { "BOTON_RIFLE", 2 }, { "BOTON_PISTOLA", 3 },
+                                                     { "BOTON_ROPA", 3 }, { "BOTON_MINA", 1 } };
+    KeyMap m = def;
+    CHECK(ChangeKey(m, { "BOTON_CUCHILLO" }, 'K', owners, 3) == KeyChanged);         // free: only the knife moves
+    CHECK(ActionKey(m, "BOTON_CUCHILLO") == 'K' && ActionKey(m, "BOTON_RIFLE") == 'A');
+    m = def;
+    CHECK(ChangeKey(m, { "BOTON_CUCHILLO" }, 'G', owners, 3) == KeySwapped);         // the gun goes to A, so the rifle must leave it
+    CHECK(ActionKey(m, "BOTON_CUCHILLO") == 'G' && ActionKey(m, "BOTON_PISTOLA") == 'A' && ActionKey(m, "BOTON_RIFLE") == 'G');
+    m = def;
+    CHECK(ChangeKey(m, { "BOTON_ROPA" }, KeyAlt | 'K', owners, 3) == KeyChanged);    // both lines
+    CHECK(KeyMapText(m).find("KEY_U )") == std::string::npos);
+    CHECK(ChangeKey(m, { "BOTON_ROPA" }, KeyAlt | 'S', owners, 3) == KeyReserved);
+    CHECK(ChangeKey(m, { "BOTON_ROPA" }, 'O', owners, 3) == KeySwapped);
+    CHECK(ActionKey(m, "BOTON_MINA") == (KeyAlt | 'K') && KeyMapText(m).find("( OJO ( KEY_O ) )") != std::string::npos);
+    m = wasd;
+    CHECK(ChangeKey(m, { "BOTON_CUCHILLO" }, 'A', owners, 3) == KeyReserved && KeyMapText(m) == KeyMapText(wasd));
+    std::string full = "    ( BOTON_PISTOLA ( KEY_G ) )\n";
+    for (int i = 0; i < 20; i++) full += "    ( BOTON_" + std::to_string(i) + " ( KEY_K ) )\n";
+    m = ParseKeyMap(full);
+    const std::map<std::string, unsigned> apart = { { "BOTON_PISTOLA", 4 } };
+    CHECK(ChangeKey(m, { "BOTON_PISTOLA" }, 'K', apart, 3) == KeyFull && ActionKey(m, "BOTON_PISTOLA") == 'G');
+
+    // The real pack, when its folder is given.
+    if (argc > 1) {
+        const std::string dir = argv[1];
+        HdMenuArt a("controls");
+        ControlsScreen c;
+        std::string text;
+        CHECK(LoadMenuLayout((dir + "\\layout.ini").c_str(), a) && LoadControlsLayout((dir + "\\layout.ini").c_str(), a, c));
+        CHECK(ReadTextFile((dir + "\\default.msb").c_str(), text));
+        const KeyMap game = ParseKeyMap(text);
+        for (int p = 0; p < PresetCount; p++) {
+            const KeyMap start = MakePreset(game, p);
+            CHECK(KeyMapPreset(start) == p);
+            std::map<std::string, int> uses;
+            for (const KeyBinding& b : start.bindings) uses[b.keys.back()]++;
+            for (const auto& u : uses) CHECK(u.second <= (int)MaxActionsPerKey);
+            // Every action to every key: nobody ends up with two actions on one that were apart before.
+            for (int t = 0; t < ControlTabs; t++) for (const HdAction& e : c.tabs[t]) {
+                CHECK(ActionKey(start, e.ids[0]) != 0);
+                for (int k = 'A'; k <= 'Z'; k++) for (int alt : { 0, KeyAlt }) {
+                    KeyMap n = start;
+                    const KeyChange r = ChangeKey(n, e.ids, k | alt, c.owners, kEverybody);
+                    if (r != KeyChanged && r != KeySwapped) continue;
+                    CHECK(ActionKey(n, e.ids[0]) == (k | alt));
+                    for (const auto& x : c.owners) for (const auto& y : c.owners)
+                        if ((x.second & y.second) && ActionKey(n, x.first) == ActionKey(n, y.first))
+                            CHECK(ActionKey(start, x.first) == ActionKey(start, y.first));
+                }
+            }
+        }
+        printf("pack checked: %s\n", dir.c_str());
+    }
+
+    if (!g_failed) puts("menu_hd: all checks passed");
+    return g_failed ? 1 : 0;
+}
