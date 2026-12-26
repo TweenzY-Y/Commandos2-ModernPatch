@@ -183,19 +183,24 @@ static std::vector<uint16_t> DitherTo565(const uint8_t* bits, int pitch, int w, 
     return out;
 }
 
-static bool ReadBitmap24(const char* path, int w, int h, std::vector<uint8_t>& out, int* pitch)
+static bool ReadBitmap(const char* path, int w, int h, int bits, std::vector<uint8_t>& out, int* pitch)
 {
     HBITMAP bmp = (HBITMAP)LoadImageA(nullptr, path, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
     DIBSECTION ds = {};
     bool ok = bmp && GetObjectA(bmp, sizeof(ds), &ds) == sizeof(ds) && ds.dsBm.bmBits &&
-              ds.dsBm.bmBitsPixel == 24 && ds.dsBm.bmWidth == w && ds.dsBm.bmHeight == h && ds.dsBmih.biHeight > 0;
+              ds.dsBm.bmBitsPixel == bits && ds.dsBm.bmWidth == w && ds.dsBm.bmHeight == h && ds.dsBmih.biHeight > 0;
     if (ok) {
-        const uint8_t* bits = (const uint8_t*)ds.dsBm.bmBits;
+        const uint8_t* rows = (const uint8_t*)ds.dsBm.bmBits;
         *pitch = ds.dsBm.bmWidthBytes;
-        out.assign(bits, bits + (size_t)*pitch * h);
-    } else Log("HD menu: %s is missing or not a %dx%d 24-bit BMP\n", path, w, h);
+        out.assign(rows, rows + (size_t)*pitch * h);
+    } else Log("HD menu: %s is missing or not a %dx%d %d-bit BMP\n", path, w, h, bits);
     if (bmp) DeleteObject(bmp);
     return ok;
+}
+
+static bool ReadBitmap24(const char* path, int w, int h, std::vector<uint8_t>& out, int* pitch)
+{
+    return ReadBitmap(path, w, h, 24, out, pitch);
 }
 
 static bool LoadMenuBitmap(const char* path, int w, int h, std::vector<uint16_t>& out)

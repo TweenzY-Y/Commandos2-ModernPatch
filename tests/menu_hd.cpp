@@ -424,6 +424,35 @@ int main(int argc, char** argv)
         CHECK(v.x == 0 && v.y == 150 && v.w == 800 && v.h == 300);
     }
 
+    // Loading screens.
+    {
+        CHECK(MissionLoadingFolder("DATA\\MISIONES\\SB\\PROGRESO2_SB_NOCTURNA") == "loading-sb_nocturna");
+        CHECK(MissionLoadingFolder("PROGRESO2_BU.GRL") == "loading-bu" && MissionLoadingFolder("DATA\\X").empty());
+        CHECK(Add565(0xffff, 0x0821) == 0xffff && Add565(0x0821, 0x0821) == 0x1042);
+        HdLoading l;
+        l.art.w = 8; l.art.h = 2;
+        l.fuse = { 1, 1, 5, 2 };
+        l.strip = { 1, 2, 3, 4 };
+        l.art.normal.assign(16, 10); l.art.hover.assign(16, 20);
+        l.layers = 3;
+        l.orderPitch = 8;
+        l.order = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 3, 3, 3 };    // the last row comes first
+        std::vector<uint16_t> px(16);
+        DrawMissionLoading(l, px.data(), 0, "");
+        CHECK(px[0] == 10 && px[9] == 10);
+        DrawMissionLoading(l, px.data(), 50, "");
+        CHECK(px[0] == 20 && px[1] == 20 && px[2] == 10 && px[8] == 20 && px[9] == 1 && px[10] == 2 && px[11] == 20);
+        DrawMissionLoading(l, px.data(), 100, "");
+        CHECK(px[2] == 20 && px[12] == 4 && px[13] == 20);
+        // The spark leaves the picture at every side.
+        l.sparkW = 30; l.sparkH = 9; l.sparks = 2;
+        l.spark.assign(30 * 9 * 2, 1);
+        for (int percent = 0; percent <= 100; percent += 25) {
+            DrawFuse(l, px.data(), percent, percent == 100, percent);
+            CHECK(px[0] == (percent == 100 ? 21 : 11) && px[9] == (percent == 100 ? 21 : 2) && px[12] == (percent == 0 ? 5 : percent == 100 ? 21 : 11));
+        }
+    }
+
     // The real pack, when its folder is given.
     if (argc > 1) {
         const std::string dir = argv[1];

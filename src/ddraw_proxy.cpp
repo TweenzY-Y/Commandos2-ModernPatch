@@ -4372,24 +4372,24 @@ namespace addr {
     static uintptr_t Sites_LoadScreenBeginGeneric[2] = { 0x44d4c5, 0x44e076 };
     static uintptr_t VideoSetMode = 0x8ed530;   // thiscall(video, mode*); get mode = GetScreenSize
 }
-static void LoadScreenMode640();
+static void LoadScreenBeginMode();   // loading_hd.h
 typedef void(__fastcall* PFN_LoadScreenBegin)(void* self, void* edx, uint32_t a1, uint32_t a2, uint32_t a3);
 static void __fastcall Hook_LoadScreenBegin(void* self, void* edx, uint32_t a1, uint32_t a2, uint32_t a3)
 {
-    LoadScreenMode640();
+    LoadScreenBeginMode();
     ((PFN_LoadScreenBegin)addr::LoadScreenBegin)(self, edx, a1, a2, a3);
 }
 // Generic loading screen ("Loading, please wait": loading a saved game), 0x4075c0
 // (thiscall(kind), called at 0x44d4c5 and 0x44e076).
 static void __fastcall Hook_LoadScreenBeginGeneric(void* self, void* edx, uint32_t kind)
 {
-    LoadScreenMode640();
+    LoadScreenBeginMode();
     ((PFN_Void1)addr::LoadScreenBeginGeneric)(self, edx, (void*)(uintptr_t)kind);
 }
 static VideoMode g_modeBeforeLoadScreen;
 static bool g_loadScreenSwitched = false;
 static int g_stateBeforeLoadScreen = -1;
-static void LoadScreenMode640()
+static void LoadScreenMode(int w, int h)
 {
     uintptr_t j = *(uintptr_t*)addr::G_Juego;
     if (!j) return;
@@ -4397,13 +4397,15 @@ static void LoadScreenMode640()
     if (video) {
         VideoMode mode = {};
         ((PFN_VideoMode)addr::GetScreenSize)(video, nullptr, &mode);
-        if (mode.w != 640 || mode.h != 480) {
-            g_modeBeforeLoadScreen = mode;
+        if (mode.w != w || mode.h != h) {
+            if (!g_loadScreenSwitched) {
+                g_modeBeforeLoadScreen = mode;
+                g_stateBeforeLoadScreen = At<int>(j, addr::J_State);
+            }
             g_loadScreenSwitched = true;
-            g_stateBeforeLoadScreen = At<int>(j, addr::J_State);
-            mode.w = 640; mode.h = 480; mode.bpp = 16;
+            mode.w = w; mode.h = h; mode.bpp = 16;
             int r = ((PFN_VideoMode)addr::VideoSetMode)(video, nullptr, &mode);
-            Log("loading screen: display switched to 640x480 (%d)\n", r);
+            Log("loading screen: display switched to %dx%d (%d)\n", w, h, r);
         }
     }
 }
@@ -4654,6 +4656,7 @@ static void UseGogAddresses()
 #include "menu_hd.h"
 #include "video_hd.h"
 #include "controls_hd.h"
+#include "loading_hd.h"
 #include "settings_menu.h"
 
 static void Init()
@@ -4720,7 +4723,7 @@ static void Init()
         sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);
         g_menuHdEnabled = GetPrivateProfileIntA(MOD_NAME, "HDMenuArt", 1, ini) != 0;
         if (g_menuHdEnabled) PatchScaledPauseOnce();   // shares its layout and mouse hooks
-        if (g_menuHdEnabled) PatchVideos();
+        if (g_menuHdEnabled) { PatchVideos(); PatchLoadingScreens(); }
     }
     // Load the DirectDraw backend now, so cnc-ddraw can install its input
     // hooks before the game creates its DirectInput devices.
