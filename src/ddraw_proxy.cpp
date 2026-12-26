@@ -3156,6 +3156,52 @@ static void PatchKeyListOverflow()
 }
 
 // ---------------------------------------------------------------------------
+// Scrolling with letter keys (WASD, ESDF). The game reads SCROLL_x (KEY_D) from the
+// key mapping, but it only tracks 32 keys as "held down" and no letter is among
+// them, so a letter never scrolls. Answer for the letters, alone or with ALT, at the
+// places where the mission asks whether a key that scrolls, turns the camera or drives
+// a vehicle is held.
+// ---------------------------------------------------------------------------
+struct GameKeyCombo { int count; int keys[3]; int blockerCount; int* blockers; };
+struct GameKey      { int code; const char* name; bool shared, untracked; int device; int index; int actionCount; int actions[20]; };
+static_assert(sizeof(GameKeyCombo) == 0x18 && sizeof(GameKey) == 0x68, "game structures");
+
+typedef bool (__fastcall* PFN_ActionHeld)(void* map, void* edx, int action);
+static const uintptr_t kActionHeld = 0x79b340;
+
+static bool __fastcall Hook_ScrollHeld(void* map, void* edx, int action)
+{
+    if (((PFN_ActionHeld)kActionHeld)(map, edx, action)) return true;
+    if (GetAsyncKeyState(VK_CONTROL) & 0x8000) return false;   // Ctrl+S saves
+    const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    const uintptr_t m = (uintptr_t)map;
+    const int n = At<int>(m, 0x3898 + action * 12);
+    const GameKeyCombo* combos = At<GameKeyCombo*>(m, 0x389c + action * 12);
+    for (int i = 0; i < n; i++) {
+        const GameKey* keys = (const GameKey*)(m + 4);
+        if (combos[i].count != (alt ? 2 : 1) || (alt && strcmp(keys[combos[i].keys[0]].name, "KEY_ALT"))) continue;
+        const GameKey& key = keys[combos[i].keys[alt ? 1 : 0]];
+        if (key.device != 0 || key.code < 'A' || key.code > 'Z') continue;
+        if (!(GetAsyncKeyState(key.code) & 0x8000) || MenuBlocksGame()) continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+        return pid == GetCurrentProcessId();
+    }
+    return false;
+}
+
+static void PatchLetterScroll()
+{
+    bool ok = true;
+    for (uintptr_t site : { 0x439c2c, 0x439c55, 0x439c7e, 0x439ca6,     // left, right, up, down
+                            0x439cdb, 0x439d1f,                         // CAMARA_LEFT, CAMARA_RIGHT: turn
+                            0x89bacc, 0x89bae6, 0x89baff, 0x89bb19,     // VEHICULO_x, the same four directions
+                            0x8cb2c6, 0x8cb2e0, 0x8cb2f9, 0x8cb313 })
+        ok &= PatchBranch(site, kActionHeld, (void*)&Hook_ScrollHeld);
+    Log("scrolling with letter keys: %s\n", ok ? "ok" : "failed");
+}
+
+// ---------------------------------------------------------------------------
 // Interface scaling (UIScale). The mission's windows are a flat list under the
 // root window (V_CVentana, vtable 0xAF2E94, draw = vtbl[2] drawing the children):
 // the world viewer covering the screen, plus small interface windows at native
@@ -4457,6 +4503,7 @@ static void Init()
     PatchPolygonRowOverread();     // game bug fix
     PatchEffectRowOverread();      // game bug fix
     if (!g_gog) PatchKeyListOverflow();   // game bug fix
+    if (!g_gog) PatchLetterScroll();
     if (!g_gog) {
         char ini[MAX_PATH];
         sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);
