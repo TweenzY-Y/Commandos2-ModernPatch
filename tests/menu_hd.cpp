@@ -84,6 +84,46 @@ int main(int argc, char** argv)
     CHECK(!LoadText("[screen]\nsize=1920,1080\n[text]\nsize=27\n"
                     "[slider0]\nto=1042,322,1554,382\nfrom=354,610,123\nfield=204\n", bad2));               // no pin
 
+    // The players' list and the confirmation box lead to the game's own rows and buttons.
+    const char* players = "[screen]\nsize=1920,1080\n[text]\nsize=31\n[control0]\nto=0,0,10,10\nfrom=1,1\n"
+                          "[list]\nrect=640,249,1284,789\nname=650\nnumber=%d\n";
+    char text[256];
+    HdMenuArt pl, bad3;
+    sprintf_s(text, players, 1268);
+    CHECK(LoadText(text, pl) && pl.list.right == 1284 && pl.listNumber == 1268);
+    sprintf_s(text, players, 1300);
+    CHECK(!LoadText(text, bad3));
+    std::vector<int> window(0x40);
+    const uintptr_t w = (uintptr_t)window.data();
+    At<int>(w, addr::W_Left) = 173; At<int>(w, addr::W_Top) = 106;
+    At<int>(w, addr::LS_Rows) = 10; At<int>(w, addr::LS_RowHeight) = 22;
+    for (int row = 0; row < 10; row++) for (int y : { 0, 53 }) {
+        p = ListToOriginal(pl, w, 249 + row * 54 + y);
+        CHECK(p.x > 173 && p.x < 465 && (p.y - 106) / 22 == row);
+    }
+    CHECK(LoadText("[screen]\nsize=840,364\n[text]\nsize=31\n[control0]\nto=111,212,361,304\nfrom=1,1\n"
+                   "[control1]\nto=479,212,729,304\nfrom=1,1\n[message]\nrect=50,50,790,196\n", g_confirmArt));
+    const int ok[] = { 177, 244, 120, 48 }, cancel[] = { 341, 244, 120, 48 };
+    memcpy(&At<int>(w, addr::MB_Ok), ok, sizeof(ok));
+    memcpy(&At<int>(w, addr::MB_Cancel), cancel, sizeof(cancel));
+    p = PopupToOriginal(pl, w, 540 + 111, 358 + 212);
+    CHECK(p.x == 237 && p.y == 268);
+    p = PopupToOriginal(pl, w, 540 + 728, 358 + 303);
+    CHECK(p.x == 401 && p.y == 268);
+    p = PopupToOriginal(pl, w, 1500, 336);       // over a button of the screen behind it
+    CHECK(p.x == kNoControl.x && p.y == kNoControl.y);
+
+    // The message box is found among the panel's children, but only while it is open.
+    std::vector<int> panelData(0x40), menuData(0x40);
+    const uintptr_t panel = (uintptr_t)panelData.data(), menu = (uintptr_t)menuData.data(), ring = panel + addr::W_Children;
+    int node[3] = { (int)ring, (int)ring, (int)w };
+    At<uintptr_t>(ring, 0) = At<uintptr_t>(ring, 4) = (uintptr_t)node;
+    *(uintptr_t*)w = addr::VT_MsgBox;
+    At<int>(w, addr::W_Right) = 0;
+    CHECK(CurrentPopup(menu, panel) == 0);
+    At<int>(w, addr::W_Right) = 640;
+    CHECK(CurrentPopup(menu, panel) == w);
+
     // Animation: one 4x2 part at (1,1) of an 8x4 screen, two frames.
     HdMenuArt an;
     an.w = 8; an.h = 4;

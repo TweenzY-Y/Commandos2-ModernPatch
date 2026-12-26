@@ -20,7 +20,21 @@ namespace addr {
     static uintptr_t VT_SoundPanel   = 0xB180CC;  // CPantallaMenuOpcionesSonido, same +0x94
     static uintptr_t VT_GamePanel    = 0xB16CC4;  // CPantallaMenuOpcionesJuego, same +0x94
     static uintptr_t VT_ControlsPanel = 0xB18894; // Configure Controls, same +0x94; see controls_hd.h
+    static uintptr_t VT_PlayersPanel = 0xB19004;  // CPantallaMenuJugadores, same +0x94
     static uintptr_t VT_Slider       = 0xB1C98C;
+    static uintptr_t VT_List         = 0xB1CA4C;  // V_CLista
+    static uintptr_t VT_PlayerItem   = 0xB18FD8;  // CObjeto_V_CLista_Jugadores
+    static uintptr_t VT_MsgBox       = 0xB1CB14;  // V_CMsgBox
+    constexpr int PP_List = 0xd8;
+    // Of a window: its place on the screen. Of a list: ring of nodes {previous, next, item}
+    // starting with one that holds no item, then what is being shown.
+    constexpr int W_Left = 0x34, W_Top = 0x38, W_Right = 0x3c, W_Children = 0x4c;
+    constexpr int LS_Nodes = 0x94, LS_Editing = 0xa8, LS_Selected = 0xac, LS_First = 0xb0, LS_RowHeight = 0xb4, LS_Rows = 0xb8;
+    constexpr int PI_Editor = 8, PI_Name = 0xc, PI_Number = 0x10;
+    constexpr int ED_Text = 4, ED_Cursor = 0x18, ED_CursorVisible = 0x20;
+    // Message box, a child of its panel with an empty place while closed. Kind 1 has OK and
+    // Cancel, each {left, top, width, height}. The window that asked has the question.
+    constexpr int MB_Kind = 0xb4, MB_Ok = 0xc4, MB_Cancel = 0xe0, W_Parent = 0x48, W_Asking = 0x70, W_Question = 0x78;
     constexpr int SL_Min = 0xb0, SL_Max = 0xb4, SL_Value = 0xbc, SL_Dragging = 0xc0;
     constexpr int SL_Texts = 0xdc, SL_TextCount = 0xe0;     // char*[], indexed by the value
     // Of a slider: distance from its left edge to the pin's centre at the minimum, and the pin's travel.
@@ -55,6 +69,9 @@ struct HdMenuArt {
     RECT label = {}, result = {};   // empty: not on this screen
     RECT enemyView = {};            // On/Off slider of the mod's own option
     int enemyViewPins[2] = {};      // where its pin is for On and for Off
+    RECT list = {};                 // of the players; the rows fill it
+    int listName = 0, listNumber = 0;   // left edge of the names, right edge of the numbers
+    RECT message = {};              // the question, in the confirmation box
     int textSize = 0;
     char face[LF_FACESIZE] = {};
     HdMenuArt(const char* d = "", uintptr_t* vt = nullptr) : dir(d), panelVt(vt) {}
@@ -62,8 +79,10 @@ struct HdMenuArt {
 static HdMenuArt g_menuArts[] = {
     { "main", &addr::VT_MainPanel }, { "options", &addr::VT_OptionsPanel },
     { "sound", &addr::VT_SoundPanel }, { "game", &addr::VT_GamePanel },
-    { "controls", &addr::VT_ControlsPanel },
+    { "controls", &addr::VT_ControlsPanel }, { "players", &addr::VT_PlayersPanel },
 };
+// Drawn over any of them; black pixels are transparent.
+static HdMenuArt g_confirmArt = { "confirm" };
 static HdMenuArt* g_menuArt = nullptr;   // of the screen being shown while g_menuHdActive
 static bool g_menuHdEnabled = false;
 // A place on the original screens where nothing reacts to the mouse.
@@ -169,7 +188,7 @@ static bool ReadRect(const char* ini, const char* section, const char* key, RECT
 static bool LoadMenuLayout(const char* ini, HdMenuArt& art)
 {
     int size[2];
-    if (!ReadInts(ini, "screen", "size", size, 2) || size[0] < 640 || size[1] < 480 || size[0] > 7680 || size[1] > 4320)
+    if (!ReadInts(ini, "screen", "size", size, 2) || size[0] < 64 || size[1] < 64 || size[0] > 7680 || size[1] > 4320)
         return false;
     art.w = size[0]; art.h = size[1];
     if (!ReadInts(ini, "text", "size", &art.textSize, 1)) return false;
@@ -181,6 +200,10 @@ static bool LoadMenuLayout(const char* ini, HdMenuArt& art)
     if (ReadRect(ini, "result", "rect", &art.result) && !inside(art.result)) return false;
     if (ReadRect(ini, "enemyview", "to", &art.enemyView) &&
         (!inside(art.enemyView) || !ReadInts(ini, "enemyview", "pins", art.enemyViewPins, 2))) return false;
+    if (ReadRect(ini, "message", "rect", &art.message) && !inside(art.message)) return false;
+    if (ReadRect(ini, "list", "rect", &art.list) &&
+        (!inside(art.list) || !ReadInts(ini, "list", "name", &art.listName, 1) || !ReadInts(ini, "list", "number", &art.listNumber, 1) ||
+         art.listName < art.list.left || art.listName >= art.listNumber || art.listNumber > art.list.right)) return false;
     art.controls.clear();
     art.sliders.clear();
     char section[16];
@@ -306,7 +329,11 @@ static bool MenuArtReady(HdMenuArt& art)
     sprintf_s(dir, "%s\\hd\\%s", g_modDir, art.dir);
     sprintf_s(path, "%s\\layout.ini", dir);
     if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { Log("HD menu: no art pack in %s\n", dir); return false; }
-    if (!LoadMenuLayout(path, art)) { Log("HD menu: invalid %s\n", path); return false; }
+    const bool screen = &art != &g_confirmArt;
+    if (!LoadMenuLayout(path, art) || (screen ? art.w < 640 || art.h < 480 : art.controls.size() != 2 || !art.message.right)) {
+        Log("HD menu: invalid %s\n", path);
+        return false;
+    }
     sprintf_s(path, "%s\\normal.bmp", dir);
     if (!LoadMenuBitmap(path, art.w, art.h, art.normal)) return false;
     sprintf_s(path, "%s\\hover.bmp", dir);
@@ -333,8 +360,49 @@ static void ControlsDrawTab(uint16_t* px, int pitch);
 static void ControlsDrawKeys(const HdMenuArt& art, uint16_t* px, int pitch, POINT mouse);
 static bool ControlsHandleMessage(const HdMenuArt& art, UINT msg, WPARAM wp, LPARAM lp);
 
-// The panel opened from the main menu, without a message box over it, and its art
-// (null when the screen has not been redesigned).
+// The message box over the panel, null without one.
+static uintptr_t CurrentPopup(uintptr_t mainMenu, uintptr_t panel)
+{
+    const uintptr_t nodes = panel + addr::W_Children;
+    for (uintptr_t n = At<uintptr_t>(nodes, 4); n && n != nodes; n = At<uintptr_t>(n, 4)) {
+        const uintptr_t w = At<uintptr_t>(n, 8);
+        if (w && *(uintptr_t*)w == addr::VT_MsgBox && At<int>(w, addr::W_Right) > 0) return w;
+    }
+    uintptr_t windows = At<uintptr_t>(mainMenu, 8);
+    return windows ? At<uintptr_t>(windows, addr::MM_Popup) : 0;
+}
+
+// Also while its message box has yet to open: until the answer, no click may reach the panel.
+static bool PanelAsking(uintptr_t panel) { return At<uint8_t>(panel, addr::W_Asking) != 0; }
+
+static const char* PopupQuestion(uintptr_t popup)
+{
+    for (uintptr_t w = At<uintptr_t>(popup, addr::W_Parent); w; w = At<uintptr_t>(w, addr::W_Parent))
+        if (At<uint8_t>(w, addr::W_Asking)) return At<const char*>(w, addr::W_Question);
+    return nullptr;
+}
+
+static bool PopupRedesigned(uintptr_t popup)
+{
+    return *(uintptr_t*)popup == addr::VT_MsgBox && At<int>(popup, addr::MB_Kind) == 1 && MenuArtReady(g_confirmArt);
+}
+
+static POINT PopupOrigin(const HdMenuArt& screen)
+{
+    return { (screen.w - g_confirmArt.w) / 2, (screen.h - g_confirmArt.h) / 2 };
+}
+
+static POINT PopupToOriginal(const HdMenuArt& screen, uintptr_t popup, int x, int y)
+{
+    const POINT o = PopupOrigin(screen);
+    const int i = HdControlAt(g_confirmArt, x - o.x, y - o.y);
+    if (i < 0) return kNoControl;
+    const int* r = &At<int>(popup, i ? addr::MB_Cancel : addr::MB_Ok);
+    return { r[0] + r[2] / 2, r[1] + r[3] / 2 };
+}
+
+// The panel opened from the main menu and its art (null when the screen, or a message
+// box over it, has not been redesigned).
 static uintptr_t CurrentMenuPanel(uintptr_t* mainMenu, HdMenuArt** art)
 {
     *art = nullptr;
@@ -342,14 +410,27 @@ static uintptr_t CurrentMenuPanel(uintptr_t* mainMenu, HdMenuArt** art)
     uintptr_t scr = j ? CurrentScreen(j) : 0;
     *mainMenu = scr && *(uintptr_t*)scr == addr::VT_MainMenu ? scr : 0;
     if (!*mainMenu) return 0;
-    uintptr_t panel = At<uintptr_t>(scr, addr::MM_Panel), windows = At<uintptr_t>(scr, 8);
-    if (!panel || (windows && At<uintptr_t>(windows, addr::MM_Popup))) return 0;
+    uintptr_t panel = At<uintptr_t>(scr, addr::MM_Panel), popup = panel ? CurrentPopup(scr, panel) : 0;
+    if (!panel || (popup && !PopupRedesigned(popup))) return 0;
     for (HdMenuArt& a : g_menuArts)
         if (*(uintptr_t*)panel == *a.panelVt) *art = &a;
     if (!*art) return 0;
     const bool handled = (*art)->panelVt == &addr::VT_MainPanel ? !At<uint8_t>(panel, addr::MP_OtherLayout)
                                                                 : At<int>(panel, addr::OP_Owner) == 0;
     return handled ? panel : 0;
+}
+
+static uintptr_t ListObject(uintptr_t panel)
+{
+    uintptr_t l = At<uintptr_t>(panel, addr::PP_List);
+    return l && *(uintptr_t*)l == addr::VT_List && At<int>(l, addr::LS_Rows) > 0 && At<int>(l, addr::LS_RowHeight) > 0 ? l : 0;
+}
+
+static POINT ListToOriginal(const HdMenuArt& art, uintptr_t list, int y)
+{
+    const int rows = At<int>(list, addr::LS_Rows), height = At<int>(list, addr::LS_RowHeight);
+    const int row = (y - art.list.top) * rows / (art.list.bottom - art.list.top);
+    return { At<int>(list, addr::W_Left) + 20, At<int>(list, addr::W_Top) + row * height + height / 2 };
 }
 
 static uintptr_t SliderObject(uintptr_t panel, int field)
@@ -419,7 +500,12 @@ static bool MenuHdMapPoint(int& x, int& y)
     HdMenuArt* art;
     uintptr_t panel = CurrentMenuPanel(&mainMenu, &art);
     POINT p = kNoControl;
-    if (panel && art == g_menuArt) {
+    const uintptr_t popup = panel ? CurrentPopup(mainMenu, panel) : 0;
+    const uintptr_t list = panel && art == g_menuArt && PtInRect(&art->list, POINT{ x, y }) ? ListObject(panel) : 0;
+    if (popup) p = PopupToOriginal(*art, popup, x, y);
+    else if (panel && PanelAsking(panel)) {}
+    else if (list) p = ListToOriginal(*art, list, y);
+    else if (panel && art == g_menuArt) {
         // A dragged pin follows the mouse wherever it goes.
         int s = DraggedSlider(*art, panel);
         if (s < 0) s = HdSliderAt(*art, x, y);
@@ -454,16 +540,20 @@ static bool MenuHdHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
     if (!g_menuHdActive || !(IsControlsArt(*g_menuArt) || g_menuArt->enemyView.right)) { g_enemyViewDragged = false; return false; }
     uintptr_t mainMenu;
     HdMenuArt* art;
-    if (!CurrentMenuPanel(&mainMenu, &art) || art != g_menuArt) return false;
+    const uintptr_t panel = CurrentMenuPanel(&mainMenu, &art);
+    if (!panel || art != g_menuArt || CurrentPopup(mainMenu, panel) || PanelAsking(panel)) return false;
     return IsControlsArt(*art) ? ControlsHandleMessage(*art, msg, wp, lp) : EnemyViewSlider(*art, msg, lp);
 }
 
 // Coverage of a text, kept because the same few are drawn in every frame.
-static const std::vector<uint8_t>& TextMask(const HdMenuArt& art, const char* text, int w, int h)
+enum TextPlace { TextCentre, TextLeft, TextRight, TextLines };   // Lines: centred, on as many as it needs
+
+static const std::vector<uint8_t>& TextMask(const HdMenuArt& art, const char* text, int w, int h, TextPlace place)
 {
     static std::map<std::string, std::vector<uint8_t>> cache;
-    char size[40];
-    sprintf_s(size, "|%d|%d|%d", w, h, art.textSize);
+    if (cache.size() > 200) cache.clear();      // names being typed
+    char size[48];
+    sprintf_s(size, "|%d|%d|%d|%d", w, h, art.textSize, (int)place);
     std::vector<uint8_t>& mask = cache[std::string(text) + size];
     if (!mask.empty()) return mask;
     mask.assign((size_t)w * h, 0);
@@ -482,7 +572,15 @@ static const std::vector<uint8_t>& TextMask(const HdMenuArt& art, const char* te
         const int len = (int)strlen(text);
         SIZE extent = {};
         GetTextExtentPoint32A(dc, text, len, &extent);
-        TextOutA(dc, (w - extent.cx) / 2, (h - extent.cy) / 2, text, len);
+        if (place == TextLines) {
+            RECT all = { 0, 0, w, h };
+            DrawTextA(dc, text, len, &all, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+            all = { 0, (std::max)(0L, (h - all.bottom) / 2), w, h };
+            DrawTextA(dc, text, len, &all, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+        } else {
+            const int x = place == TextLeft ? 0 : place == TextRight ? w - extent.cx : (w - extent.cx) / 2;
+            TextOutA(dc, x, (h - extent.cy) / 2, text, len);
+        }
         GdiFlush();
         for (size_t i = 0; i < mask.size(); i++) mask[i] = (uint8_t)(((uint32_t*)bits)[i] & 0xFF);
         SelectObject(dc, oldBmp); SelectObject(dc, oldFont);
@@ -501,19 +599,20 @@ static inline uint16_t Blend565(uint16_t under, int r, int g, int b, int a)
     return (uint16_t)((cr + (r - cr) * a / 255) << 11 | (cg + (g - cg) * a / 255) << 5 | (cb + (b - cb) * a / 255));
 }
 
-// Centred in the rectangle, with a small shadow.
-static void DrawMenuText(const HdMenuArt& art, uint16_t* px, int pitch, const RECT& r, const char* text)
+// With a small shadow.
+static void DrawMenuText(const HdMenuArt& art, uint16_t* px, int pitch, const RECT& r, const char* text,
+                         TextPlace place = TextCentre, bool bright = false)
 {
     const int w = r.right - r.left, h = r.bottom - r.top;
     if (w <= 0 || h <= 0 || !text || !*text) return;
-    const std::vector<uint8_t>& mask = TextMask(art, text, w, h);
+    const std::vector<uint8_t>& mask = TextMask(art, text, w, h, place);
     for (int shadow = 1; shadow >= 0; shadow--) {
         const int o = shadow * 2;
         for (int y = 0; y < h - o; y++) {
             uint16_t* row = px + (size_t)(r.top + y + o) * pitch + r.left + o;
             for (int x = 0; x < w - o; x++) {
                 int a = mask[(size_t)y * w + x];
-                if (a) row[x] = shadow ? Blend565(row[x], 1, 2, 1, a * 3 / 4) : Blend565(row[x], 28, 56, 25, a);
+                if (a) row[x] = shadow ? Blend565(row[x], 1, 2, 1, a * 3 / 4) : bright ? Blend565(row[x], 31, 63, 31, a) : Blend565(row[x], 28, 56, 25, a);
             }
         }
     }
@@ -557,7 +656,6 @@ static const char* SliderText(uintptr_t slider, int index)
     return texts && index >= 0 && index < At<int>(slider, addr::SL_TextCount) ? texts[index] : nullptr;
 }
 
-// Covers what the game drew in the 640x480 corner with the finished screen.
 // Draws a control as in hover.bmp.
 static void DrawHighlight(const HdMenuArt& art, uint16_t* px, int pitch, int control)
 {
@@ -573,6 +671,73 @@ static void DrawHighlight(const HdMenuArt& art, uint16_t* px, int pitch, int con
     }
 }
 
+// The game's own lettering has capitals only.
+static std::string Capitals(const char* text)
+{
+    std::string s = text ? text : "";
+    CharUpperBuffA(&s[0], (DWORD)s.size());
+    return s;
+}
+
+// Where a text drawn with TextLeft ends.
+static int TextEnd(const HdMenuArt& art, const char* text, int w, int h)
+{
+    if (!*text) return 0;
+    const std::vector<uint8_t>& mask = TextMask(art, text, w, h, TextLeft);
+    for (int x = w - 1; x >= 0; x--)
+        for (int y = 0; y < h; y++)
+            if (mask[(size_t)y * w + x]) return x + 1;
+    return 0;
+}
+
+// The players, as the game's own list has them; the name being typed comes from its editor.
+static void DrawPlayers(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t list)
+{
+    const int rows = At<int>(list, addr::LS_Rows), first = At<int>(list, addr::LS_First), selected = At<int>(list, addr::LS_Selected);
+    const uintptr_t nodes = list + addr::LS_Nodes, editing = At<uintptr_t>(list, addr::LS_Editing);
+    const int height = art.list.bottom - art.list.top;
+    int i = 0;
+    for (uintptr_t n = At<uintptr_t>(nodes, 4); n && n != nodes && i < first + rows; n = At<uintptr_t>(n, 4), i++) {
+        const uintptr_t item = At<uintptr_t>(n, 8);
+        if (i < first || !item || *(uintptr_t*)item != addr::VT_PlayerItem) continue;
+        const int row = i - first;
+        RECT r = { art.listName, art.list.top + row * height / rows, art.listNumber, art.list.top + (row + 1) * height / rows };
+        char number[16];
+        sprintf_s(number, "(%d)", At<int>(item, addr::PI_Number));
+        DrawMenuText(art, px, pitch, r, number, TextRight, i == selected);
+        r.right -= art.textSize * 3;        // room for the number
+        const uintptr_t editor = item == editing ? At<uintptr_t>(item, addr::PI_Editor) : 0;
+        const std::string name = Capitals(editor ? At<const char*>(editor, addr::ED_Text) : At<const char*>(item, addr::PI_Name));
+        DrawMenuText(art, px, pitch, r, name.c_str(), TextLeft, i == selected);
+        if (!editor || !At<uint8_t>(editor, addr::ED_CursorVisible)) continue;
+        const std::string before = name.substr(0, (std::max)(0, At<int>(editor, addr::ED_Cursor)));
+        const int spaces = (int)(before.size() - (before.find_last_not_of(' ') + 1));
+        const int x0 = r.left + TextEnd(art, before.c_str(), r.right - r.left, r.bottom - r.top) + 3 + spaces * art.textSize / 3;
+        const int y0 = (r.top + r.bottom + art.textSize) / 2 - 4;
+        for (int y = y0; y < y0 + 3; y++)
+            for (int x = x0; x < (std::min)(x0 + art.textSize / 2, (int)art.listNumber); x++) px[(size_t)y * pitch + x] = 0xFFFF;
+    }
+}
+
+static void DrawPopup(const HdMenuArt& screen, uint16_t* px, int pitch, uintptr_t popup, POINT mouse)
+{
+    const HdMenuArt& box = g_confirmArt;
+    for (int y = 0; y < screen.h; y++)
+        for (int x = 0; x < screen.w; x++) {
+            uint16_t& p = px[(size_t)y * pitch + x];
+            p = (uint16_t)((p >> 1) & 0x7BEF);
+        }
+    const POINT o = PopupOrigin(screen);
+    const int hot = HdControlAt(box, mouse.x - o.x, mouse.y - o.y);
+    px += (size_t)o.y * pitch + o.x;
+    for (int y = 0; y < box.h; y++)
+        for (int x = 0; x < box.w; x++)
+            if (const uint16_t c = box.normal[(size_t)y * box.w + x]) px[(size_t)y * pitch + x] = c;
+    if (hot >= 0) DrawHighlight(box, px, pitch, hot);
+    DrawMenuText(box, px, pitch, box.message, Capitals(PopupQuestion(popup)).c_str(), TextLines);
+}
+
+// Covers what the game drew in the 640x480 corner with the finished screen.
 static void MenuHdComposite(void* canvas)
 {
     if (!g_menuHdActive || !canvas) return;
@@ -600,7 +765,8 @@ static void MenuHdComposite(void* canvas)
     }
     const bool controls = IsControlsArt(art);
     if (controls) ControlsDrawTab(px, pitch);
-    const bool blocked = MenuBlocksGame();
+    const uintptr_t popup = CurrentPopup(mainMenu, panel);
+    const bool blocked = MenuBlocksGame() || popup || PanelAsking(panel);
     const int dragged = DraggedSlider(art, panel);
     int hot = blocked || dragged >= 0 ? -1 : HdControlAt(art, mouse.x, mouse.y);
     if (hot >= 0 && !(controls && hot == ControlsTab())) DrawHighlight(art, px, pitch, hot);
@@ -625,6 +791,9 @@ static void MenuHdComposite(void* canvas)
     if (art.enemyView.right)
         DrawThumb(art, px, pitch, art.enemyViewPins[g_cfg.enemyView ? 0 : 1], (art.enemyView.top + art.enemyView.bottom) / 2,
                   g_enemyViewDragged || (!blocked && dragged < 0 && PtInRect(&art.enemyView, mouse)));
+    const uintptr_t list = art.list.right ? ListObject(panel) : 0;
+    if (list) DrawPlayers(art, px, pitch, list);
+    if (popup) DrawPopup(art, px, pitch, popup, MenuBlocksGame() ? POINT{ -1, -1 } : mouse);
     UnlockSurface(surf);
-    if (!blocked) DrawRealCursor(canvas);
+    if (!MenuBlocksGame()) DrawRealCursor(canvas);
 }
