@@ -206,9 +206,11 @@ static bool LoadMenuLayout(const char* ini, HdMenuArt& art)
         if (ReadRect(ini, section, "value", &s.value) && !inside(s.value)) return false;
         art.sliders.push_back(s);
     }
-    if (!art.sliders.empty() || art.enemyView.right) {
+    const bool thumb = ReadInts(ini, "thumb", "size", size, 2);
+    if (!thumb && (!art.sliders.empty() || art.enemyView.right)) return false;
+    if (thumb) {
         int center[2];
-        if (!ReadInts(ini, "thumb", "size", size, 2) || !ReadInts(ini, "thumb", "center", center, 2)) return false;
+        if (!ReadInts(ini, "thumb", "center", center, 2)) return false;
         if (size[0] < 1 || size[1] < 1 || size[0] > 1024 || size[1] > 1024) return false;
         art.thumbW = size[0]; art.thumbH = size[1];
         art.thumbCenter = { center[0], center[1] };
@@ -556,6 +558,21 @@ static const char* SliderText(uintptr_t slider, int index)
 }
 
 // Covers what the game drew in the 640x480 corner with the finished screen.
+// Draws a control as in hover.bmp.
+static void DrawHighlight(const HdMenuArt& art, uint16_t* px, int pitch, int control)
+{
+    RECT r = art.controls[control].to;
+    InflateRect(&r, kHighlightMargin, kHighlightMargin);
+    const RECT screen = { 0, 0, art.w, art.h };
+    IntersectRect(&r, &r, &screen);
+    // Only what the highlight changes: the background around it may be moving.
+    for (int y = r.top; y < r.bottom; y++) {
+        const uint16_t* from = &art.hover[(size_t)y * art.w], *plain = &art.normal[(size_t)y * art.w];
+        for (int x = r.left; x < r.right; x++)
+            if (from[x] != plain[x]) px[(size_t)y * pitch + x] = from[x];
+    }
+}
+
 static void MenuHdComposite(void* canvas)
 {
     if (!g_menuHdActive || !canvas) return;
@@ -586,18 +603,7 @@ static void MenuHdComposite(void* canvas)
     const bool blocked = MenuBlocksGame();
     const int dragged = DraggedSlider(art, panel);
     int hot = blocked || dragged >= 0 ? -1 : HdControlAt(art, mouse.x, mouse.y);
-    if (hot >= 0 && !(controls && hot == ControlsTab())) {
-        RECT r = art.controls[hot].to;
-        InflateRect(&r, kHighlightMargin, kHighlightMargin);
-        const RECT screen = { 0, 0, art.w, art.h };
-        IntersectRect(&r, &r, &screen);
-        // Only what the highlight changes: the background around it may be moving.
-        for (int y = r.top; y < r.bottom; y++) {
-            const uint16_t* from = &art.hover[(size_t)y * art.w], *plain = &art.normal[(size_t)y * art.w];
-            for (int x = r.left; x < r.right; x++)
-                if (from[x] != plain[x]) px[(size_t)y * pitch + x] = from[x];
-        }
-    }
+    if (hot >= 0 && !(controls && hot == ControlsTab())) DrawHighlight(art, px, pitch, hot);
     if (controls) ControlsDrawKeys(art, px, pitch, blocked ? POINT{ -1, -1 } : mouse);
     if (art.label.right) DrawModeLabel(art, px, pitch, At<int>(panel, addr::OP_Mode));
     if (art.result.right) {

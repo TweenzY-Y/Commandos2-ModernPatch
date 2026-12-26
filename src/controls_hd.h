@@ -5,8 +5,8 @@
 //
 // Added to the pack of menu_hd.h, in hd\controls\:
 //   tab0.bmp ..   what changes with the tab, without the keys
-//   caps.bmp      key caps A..Z, ? and a check mark: colour | coverage; rows: plain,
-//                 with ALT, and both highlighted
+//   caps.bmp      key caps A..Z and ?: colour | coverage; rows: plain, with ALT, and
+//                 both highlighted
 //   layout.ini    control0..: the tabs, the three presets, Reset; [tabT.N]: the actions
 constexpr size_t MaxActionsPerKey = 20;    // fixed list in the game
 
@@ -61,14 +61,14 @@ static std::string KeyName(int key) { return std::string(key & KeyAlt ? "ALT+" :
 // ---------------------------------------------------------------------------
 constexpr int ControlTabs = 10, AlliedTab = 9;
 constexpr int ControlPreset0 = ControlTabs, ControlReset = ControlTabs + PresetCount;
-constexpr int CapColumns = 28, CapWaiting = 26, CapCheck = 27;
+constexpr int CapColumns = 27, CapWaiting = 26;
 
 struct HdAction { RECT to; POINT cap; std::string name; std::vector<std::string> ids; };
 struct ControlsScreen {
     bool tried = false, ready = false;
     RECT area = {}, message = {};
     int cell = 0;
-    POINT box[PresetCount] = {};
+    int pins[PresetCount + 1] = {}; // slider of the presets: x of each, y
     std::vector<HdAction> tabs[ControlTabs];
     std::map<std::string, unsigned> owners;
     std::vector<uint8_t> caps;
@@ -78,6 +78,7 @@ struct ControlsScreen {
     bool open = false, changed = false;
     KeyMap map;
     int tab = 0, waiting = -1;
+    int dragged = -1;               // preset under the held pin
     int shownTab = -1;              // the one in tabPixels
     std::vector<uint16_t> tabPixels;
     int swallowKeyUp = 0;
@@ -94,12 +95,7 @@ static bool LoadControlsLayout(const char* ini, const HdMenuArt& art, ControlsSc
         !ReadRect(ini, "keys", "message", &c.message) || !inside(c.message) ||
         !ReadInts(ini, "keys", "cell", &c.cell, 1) || c.cell < 8 || c.cell > 256) return false;
     char key[16], s[512];
-    for (int i = 0; i < PresetCount; i++) {
-        int p[2];
-        sprintf_s(key, "box%d", i);
-        if (!ReadInts(ini, "keys", key, p, 2)) return false;
-        c.box[i] = { p[0], p[1] };
-    }
+    if (!art.thumbW || !ReadInts(ini, "keys", "pins", c.pins, PresetCount + 1)) return false;
     for (int t = 0; t < ControlTabs; t++) {
         c.tabs[t].clear();
         for (int n = 0; ; n++) {
@@ -154,7 +150,7 @@ static void ControlsOpen()
     if (!ReadKeyMap(KeyMapPath(), c.map)) c.map = c.defaults;
     c.open = true;
     c.changed = false;
-    c.waiting = -1;
+    c.waiting = c.dragged = -1;
     c.swallowKeyUp = 0;
     c.text.clear();
 }
@@ -165,6 +161,13 @@ static void ControlsLoadPreset(ControlsScreen& c, int preset)
     c.changed = true;
 }
 
+static int PresetAt(const ControlsScreen& c, int x)
+{
+    int p = 0;
+    for (int i = 1; i < PresetCount; i++) if (abs(x - c.pins[i]) < abs(x - c.pins[p])) p = i;
+    return p;
+}
+
 static void ControlsClick(const HdMenuArt& art, int x, int y)
 {
     ControlsScreen& c = g_controls;
@@ -173,8 +176,7 @@ static void ControlsClick(const HdMenuArt& art, int x, int y)
     const int i = HdControlAt(art, x, y);
     if (i >= 0 && i < ControlTabs) c.tab = i;
     else if (i == ControlReset) { ControlsLoadPreset(c, KeyMapPreset(c.map)); c.text = "KEYS RESET"; }
-    // Choosing the one in use again must not undo the player's own keys.
-    else if (i >= ControlPreset0) { if (i - ControlPreset0 != KeyMapPreset(c.map)) ControlsLoadPreset(c, i - ControlPreset0); }
+    else if (i >= ControlPreset0) c.dragged = PresetAt(c, x);
     else for (size_t n = 0; n < c.tabs[c.tab].size(); n++)
         if (PtInRect(&c.tabs[c.tab][n].to, POINT{ x, y })) c.waiting = (int)n;
 }
@@ -203,7 +205,16 @@ static bool ControlsHandleMessage(const HdMenuArt& art, UINT msg, WPARAM wp, LPA
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
         ControlsClick(art, (short)LOWORD(lp), (short)HIWORD(lp));
         return true;
-    case WM_LBUTTONUP: case WM_MOUSEWHEEL:
+    case WM_MOUSEMOVE:
+        if (c.dragged >= 0) c.dragged = wp & MK_LBUTTON ? PresetAt(c, (short)LOWORD(lp)) : -1;
+        return false;
+    case WM_LBUTTONUP:
+        // Only when the pin is let go: passing over a preset, or choosing the one in
+        // use again, must not undo the player's own keys.
+        if (c.dragged >= 0 && c.dragged != KeyMapPreset(c.map)) ControlsLoadPreset(c, c.dragged);
+        c.dragged = -1;
+        return true;
+    case WM_MOUSEWHEEL:
         return true;
     case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK:
         if (c.waiting < 0) return false;           // the game goes back to the previous screen
@@ -259,7 +270,9 @@ static void DrawCap(const HdMenuArt& art, uint16_t* px, int pitch, int column, i
 static void ControlsDrawKeys(const HdMenuArt& art, uint16_t* px, int pitch, POINT mouse)
 {
     ControlsScreen& c = g_controls;
-    DrawCap(art, px, pitch, CapCheck, 0, c.box[KeyMapPreset(c.map)]);
+    const int preset = c.dragged >= 0 ? c.dragged : KeyMapPreset(c.map), under = HdControlAt(art, mouse.x, mouse.y);
+    DrawHighlight(art, px, pitch, ControlPreset0 + preset);
+    DrawThumb(art, px, pitch, c.pins[preset], c.pins[PresetCount], c.dragged >= 0 || (under >= ControlPreset0 && under < ControlReset));
     for (size_t i = 0; i < c.tabs[c.tab].size(); i++) {
         const HdAction& a = c.tabs[c.tab][i];
         const bool waiting = (int)i == c.waiting, hot = waiting || PtInRect(&a.to, mouse);

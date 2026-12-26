@@ -176,6 +176,31 @@ int main(int argc, char** argv)
     const std::map<std::string, unsigned> apart = { { "BOTON_PISTOLA", 4 } };
     CHECK(ChangeKey(m, { "BOTON_PISTOLA" }, 'K', apart, 3) == KeyFull && ActionKey(m, "BOTON_PISTOLA") == 'G');
 
+    // The presets' slider: the pin follows the mouse, the keys change when it is let go.
+    {
+        ControlsScreen& c = g_controls;
+        c.pins[0] = 600; c.pins[1] = 800; c.pins[2] = 1000;
+        CHECK(PresetAt(c, -50) == 0 && PresetAt(c, 699) == 0 && PresetAt(c, 701) == 1 && PresetAt(c, 5000) == 2);
+        HdMenuArt a("controls");
+        a.controls.resize(ControlReset + 1);
+        a.controls[ControlPreset0].to = { 500, 900, 1100, 1000 };
+        c.defaults = def;
+        c.map = def;
+        for (KeyBinding& b : c.map.bindings) if (b.action == "BOTON_PISTOLA") SetKey(c.map, b, 'K');
+        const std::string own = KeyMapText(c.map);
+        c.open = true;
+        ControlsHandleMessage(a, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(600, 950));
+        ControlsHandleMessage(a, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(990, 100));
+        CHECK(c.dragged == PresetEsdf && KeyMapText(c.map) == own);
+        ControlsHandleMessage(a, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(610, 100));
+        ControlsHandleMessage(a, WM_LBUTTONUP, 0, MAKELPARAM(610, 100));
+        CHECK(c.dragged == -1 && KeyMapText(c.map) == own && !c.changed);
+        ControlsHandleMessage(a, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(790, 950));
+        ControlsHandleMessage(a, WM_LBUTTONUP, 0, MAKELPARAM(790, 950));
+        CHECK(KeyMapText(c.map) == KeyMapText(wasd) && c.changed);
+        c = ControlsScreen();
+    }
+
     // The real pack, when its folder is given.
     if (argc > 1) {
         const std::string dir = argv[1];
