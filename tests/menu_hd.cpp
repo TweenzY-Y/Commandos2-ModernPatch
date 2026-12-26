@@ -91,7 +91,7 @@ int main(int argc, char** argv)
     char text[400];
     HdMenuArt pl, bad3;
     sprintf_s(text, players, 1268);
-    CHECK(LoadText(text, pl) && pl.list.right == 1284 && pl.listNumber == 1268);
+    CHECK(LoadText(text, pl) && pl.list.right == 1284 && pl.listNumber == 1268 && pl.level == -1);
     sprintf_s(text, players, 1300);
     CHECK(!LoadText(text, bad3));
     std::vector<int> window(0x40);
@@ -130,6 +130,52 @@ int main(int argc, char** argv)
     CHECK(At<int>(w, addr::LS_First) == 24);
     ListScrollMessage(pl, w, WM_LBUTTONUP, 0, MAKELPARAM(300, 5000));
     CHECK(!g_scrollDragged && !g_scrollPressed);
+
+    // Missions: which one the insignia opens the results of, and the layout.
+    {
+        std::vector<int> panelData(0x40), itemData(0x10);
+        const uintptr_t panel = (uintptr_t)panelData.data(), item = (uintptr_t)itemData.data(), ring = w + addr::LS_Nodes;
+        int first[3] = { (int)ring, 0, 0 }, second[3] = { (int)first, (int)ring, (int)item };
+        first[1] = (int)second;
+        At<uintptr_t>(ring, 4) = (uintptr_t)first;
+        *(uintptr_t*)item = addr::VT_MissionItem;
+        At<int>(w, addr::LS_Selected) = 1;
+        At<int>(panel, addr::MS_Level) = 2;
+        CHECK(!HasResults(panel, w));
+        At<int>(item, addr::MI_Points + 8) = 40;
+        for (int state : { 0, 1, 2 }) {
+            At<int>(item, addr::MI_State + 8) = state;
+            CHECK(HasResults(panel, w) == (state == 1));
+        }
+        At<int>(item, addr::MI_State + 8) = 1;
+        At<int>(panel, addr::MS_Level) = 0;                 // other difficulty
+        CHECK(!HasResults(panel, w));
+        At<int>(panel, addr::MS_Level) = 2;
+        for (int none : { -1, 0, 2 }) {
+            At<int>(w, addr::LS_Selected) = none;
+            CHECK(!HasResults(panel, w));
+        }
+        *(uintptr_t*)panel = addr::VT_MissionsPanel;
+        *(uintptr_t*)w = addr::VT_List;
+        At<uintptr_t>(panel, addr::MS_List) = w;
+        CHECK(ListObject(panel) == w);
+
+        std::string ini = "[screen]\nsize=1920,1080\n[text]\nsize=40\n[thumb]\nsize=76,64\ncenter=36,31\n[scroll]\nrect=1232,249,1284,789\n"
+                          "[list]\nrect=640,249,1284,789\nname=650\nrow=592,46\nnumber=1284\n[missions]\nlevel=0\nplayer=690,850,1190,898\n"
+                          "rankname=1236,850,1842,898\ninsignia=1342,904,1736,1014\nkey=1517,700,1710,752\nrank=";
+        std::string controls;
+        for (int i = 0; i < 4; i++) controls += "\n[control" + std::to_string(i) + "]\nto=0," + std::to_string(i * 10) + ",10," + std::to_string(i * 10 + 10) + "\nfrom=1,1";
+        HdMenuArt ms, bad4, bad5;
+        CHECK(LoadText((ini + "3" + controls).c_str(), ms) && ms.level == 0 && ms.rank == 3 && ms.key.left == 1517);
+        CHECK(!LoadText((ini + "4" + controls).c_str(), bad4));
+        ini.replace(ini.find("level=0"), 7, "level=2");
+        CHECK(!LoadText((ini + "3" + controls).c_str(), bad5));
+        CHECK(PlainText("\t666  Bonus \t9991") == "  BONUS 1" && PlainText("\t66") == "66" && PlainText(nullptr).empty());
+        const std::string longName = "THE GREEN BERET OF SAINT NAZAIRE";
+        const int size = FitText(ms, longName.c_str(), 500, 48);
+        CHECK(FitText(ms, "SHORT", 500, 48) == 40 && size < 40 && TextEnd(ms, longName.c_str(), 540, 48, size) <= 500);
+        *(uintptr_t*)w = 0;
+    }
 
     // A name takes letters while it fits; the first one replaces the old name, however long.
     std::vector<int> typing(0x10);

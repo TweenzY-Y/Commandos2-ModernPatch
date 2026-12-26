@@ -3,11 +3,12 @@
 // game's own 640x480 drawing. The game keeps laying out and handling its original
 // controls: the mouse is translated from the new controls to the old ones.
 //
-// Pack: <game>\Commandos2-ModernPatch\hd\{main,options,sound,game,controls,players,confirm}\
+// Pack: <game>\Commandos2-ModernPatch\hd\{main,options,sound,game,controls,players,missions,confirm}\
 //   normal.bmp, hover.bmp   the whole screen, with no / every control highlighted
 //   thumb.bmp               slider pin: colour | coverage, normal over highlighted
 //   anim.bin                main menu: the frames of the two swaying palms
-//   row.bmp, bar.bmp        players: strip behind the selected row; scroll bar, plain over
+//   ranks.bmp               missions: the insignias, plain over highlighted, colour | coverage
+//   row.bmp, bar.bmp        lists: strip behind the selected row; scroll bar, plain over
 //                           highlighted, colour | coverage
 //   font.ttf                font of the texts that change
 //   layout.ini              where the controls are now (to) and were (from)
@@ -27,7 +28,17 @@ namespace addr {
     static uintptr_t VT_List         = 0xB1CA4C;  // V_CLista
     static uintptr_t VT_PlayerItem   = 0xB18FD8;  // CObjeto_V_CLista_Jugadores
     static uintptr_t VT_MsgBox       = 0xB1CB14;  // V_CMsgBox
-    constexpr int PP_List = 0xd8;
+    static uintptr_t VT_MissionsPanel = 0xB18D4C; // CPantallaMenuMisiones, same +0x94
+    static uintptr_t VT_MissionItem  = 0xB18D24;
+    static uintptr_t VT_KeyItem      = 0xB18CFC;  // the only row of the list that takes a mission's key
+    static uintptr_t G_Players       = 0xBCBAE4;  // the player who was chosen
+    static uintptr_t CurrentPlayer   = 0x41A750;  // thiscall(*G_Players)
+    static uintptr_t PlayerRank      = 0x4168A0;  // thiscall(player): at the difficulty chosen, 0 = none yet
+    static uintptr_t RankName        = 0x5907F0;  // cdecl(rank)
+    constexpr int PP_List = 0xd8, MS_List = 0xd0, MS_Key = 0xd4, MS_Level = 0xe8, PL_Name = 0x2c;
+    // Of a mission: its name (or the file's), and per difficulty the points and the state
+    // (0 = locked, 1 = open, 2 = only its preview).
+    constexpr int MI_Name = 0xc, MI_File = 0x10, MI_Points = 0x18, MI_State = 0x24;
     // Of a window: its place on the screen. Of a list: ring of nodes {previous, next, item}
     // starting with one that holds no item, then what is being shown.
     constexpr int W_Left = 0x34, W_Top = 0x38, W_Right = 0x3c, W_Children = 0x4c;
@@ -78,6 +89,10 @@ struct HdMenuArt {
     RECT scroll = {};               // column at the right of the list, only used when some rows do not fit:
     std::vector<uint8_t> bar;       // an arrow (a square) at each end and the rail, plain and lit
     int barPitch = 0;
+    int level = -1, rank = -1;      // missions: the first difficulty's control and the insignia's
+    RECT playerName = {}, rankName = {}, insignia = {}, key = {};
+    std::vector<uint8_t> ranks;     // the insignias, plain and lit
+    int ranksPitch = 0;
     RECT message = {};              // the question, in the confirmation box
     int textSize = 0;
     char face[LF_FACESIZE] = {};
@@ -87,6 +102,7 @@ static HdMenuArt g_menuArts[] = {
     { "main", &addr::VT_MainPanel }, { "options", &addr::VT_OptionsPanel },
     { "sound", &addr::VT_SoundPanel }, { "game", &addr::VT_GamePanel },
     { "controls", &addr::VT_ControlsPanel }, { "players", &addr::VT_PlayersPanel },
+    { "missions", &addr::VT_MissionsPanel },
 };
 // Drawn over any of them; black pixels are transparent.
 static HdMenuArt g_confirmArt = { "confirm" };
@@ -96,6 +112,7 @@ static bool g_menuHdEnabled = false;
 static const POINT kNoControl = { 2, 2 };
 // Highlights have soft shadows outside the clickable area.
 static const int kHighlightMargin = 16;
+static const int kLevels = 3, kRanks = 10;
 
 static int HdControlAt(const HdMenuArt& art, int x, int y)
 {
@@ -245,6 +262,16 @@ static bool LoadMenuLayout(const char* ini, HdMenuArt& art)
         if (ReadRect(ini, section, "value", &s.value) && !inside(s.value)) return false;
         art.sliders.push_back(s);
     }
+    if (!ReadInts(ini, "missions", "level", &art.level, 1)) art.level = -1;
+    else {
+        const int controls = (int)art.controls.size();
+        if (!ReadInts(ini, "missions", "rank", &art.rank, 1) || !art.list.right ||
+            art.level < 0 || art.level + kLevels > controls || art.rank < 0 || art.rank >= controls) return false;
+        const struct { const char* key; RECT* to; } places[] = {
+            { "player", &art.playerName }, { "rankname", &art.rankName }, { "insignia", &art.insignia }, { "key", &art.key } };
+        for (const auto& place : places)
+            if (!ReadRect(ini, "missions", place.key, place.to) || !inside(*place.to)) return false;
+    }
     const bool thumb = ReadInts(ini, "thumb", "size", size, 2);
     if (!thumb && (!art.sliders.empty() || art.enemyView.right || art.list.right)) return false;
     if (thumb) {
@@ -364,6 +391,11 @@ static bool MenuArtReady(HdMenuArt& art)
         sprintf_s(path, "%s\\bar.bmp", dir);
         if (!ReadBitmap24(path, (art.scroll.right - art.scroll.left) * 2, (art.scroll.bottom - art.scroll.top) * 2, art.bar, &art.barPitch)) return false;
     }
+    if (art.level >= 0) {
+        sprintf_s(path, "%s\\ranks.bmp", dir);
+        if (!ReadBitmap24(path, (art.insignia.right - art.insignia.left) * 2, (art.insignia.bottom - art.insignia.top) * kRanks * 2,
+                          art.ranks, &art.ranksPitch)) return false;
+    }
     // Without it the picture just stands still.
     sprintf_s(path, "%s\\anim.bin", dir);
     if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES && !LoadMenuAnim(path, art)) Log("HD menu: invalid %s\n", path);
@@ -461,7 +493,7 @@ static uintptr_t CurrentMenuPanel(uintptr_t* mainMenu, HdMenuArt** art)
 
 static uintptr_t ListObject(uintptr_t panel)
 {
-    uintptr_t l = At<uintptr_t>(panel, addr::PP_List);
+    uintptr_t l = At<uintptr_t>(panel, *(uintptr_t*)panel == addr::VT_MissionsPanel ? addr::MS_List : addr::PP_List);
     return l && *(uintptr_t*)l == addr::VT_List && At<int>(l, addr::LS_Rows) > 0 && At<int>(l, addr::LS_RowHeight) > 0 ? l : 0;
 }
 
@@ -622,7 +654,7 @@ static bool EnemyViewSlider(const HdMenuArt& art, UINT msg, LPARAM lp)
     return msg != WM_MOUSEMOVE;
 }
 
-// The original list only scrolls with the keyboard. Here: a bar and the mouse wheel.
+// The original players' list only scrolls with the keyboard. Here: a bar and the mouse wheel.
 static bool g_scrollPressed, g_scrollDragged;
 static int g_scrollGrab;    // from the pin's centre to where it was taken
 
@@ -683,12 +715,13 @@ static bool MenuHdHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 // Coverage of a text, kept because the same few are drawn in every frame.
 enum TextPlace { TextCentre, TextLeft, TextRight, TextLines };   // Lines: centred, on as many as it needs
 
-static const std::vector<uint8_t>& TextMask(const HdMenuArt& art, const char* text, int w, int h, TextPlace place)
+static const std::vector<uint8_t>& TextMask(const HdMenuArt& art, const char* text, int w, int h, TextPlace place, int textSize = 0)
 {
+    if (!textSize) textSize = art.textSize;
     static std::map<std::string, std::vector<uint8_t>> cache;
     if (cache.size() > 200) cache.clear();      // names being typed
     char size[48];
-    sprintf_s(size, "|%d|%d|%d|%d", w, h, art.textSize, (int)place);
+    sprintf_s(size, "|%d|%d|%d|%d", w, h, textSize, (int)place);
     std::vector<uint8_t>& mask = cache[std::string(text) + size];
     if (!mask.empty()) return mask;
     mask.assign((size_t)w * h, 0);
@@ -697,7 +730,7 @@ static const std::vector<uint8_t>& TextMask(const HdMenuArt& art, const char* te
     void* bits = nullptr;
     HDC dc = CreateCompatibleDC(nullptr);
     HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    HFONT font = CreateFontA(-art.textSize, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+    HFONT font = CreateFontA(-textSize, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
                              CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, art.face);
     if (dc && bmp && font) {
         HGDIOBJ oldBmp = SelectObject(dc, bmp), oldFont = SelectObject(dc, font);
@@ -738,11 +771,11 @@ enum TextInk { InkNormal, InkQuiet, InkDark };      // Quiet: not selected; Dark
 
 // With a small shadow, unless it is dark.
 static void DrawMenuText(const HdMenuArt& art, uint16_t* px, int pitch, const RECT& r, const char* text,
-                         TextPlace place = TextCentre, TextInk ink = InkNormal)
+                         TextPlace place = TextCentre, TextInk ink = InkNormal, int textSize = 0)
 {
     const int w = r.right - r.left, h = r.bottom - r.top;
     if (w <= 0 || h <= 0 || !text || !*text) return;
-    const std::vector<uint8_t>& mask = TextMask(art, text, w, h, place);
+    const std::vector<uint8_t>& mask = TextMask(art, text, w, h, place, textSize);
     static const int inks[][3] = { { 28, 56, 25 }, { 24, 47, 19 }, { 3, 5, 1 } };
     const int* c = inks[ink];
     for (int shadow = ink != InkDark; shadow >= 0; shadow--) {
@@ -795,7 +828,7 @@ static const char* SliderText(uintptr_t slider, int index)
     return texts && index >= 0 && index < At<int>(slider, addr::SL_TextCount) ? texts[index] : nullptr;
 }
 
-// Draws a control as in hover.bmp.
+// Draws a control as in hover.bmp, but not the parts of its neighbours.
 static void DrawHighlight(const HdMenuArt& art, uint16_t* px, int pitch, int control)
 {
     RECT r = art.controls[control].to;
@@ -806,7 +839,7 @@ static void DrawHighlight(const HdMenuArt& art, uint16_t* px, int pitch, int con
     for (int y = r.top; y < r.bottom; y++) {
         const uint16_t* from = &art.hover[(size_t)y * art.w], *plain = &art.normal[(size_t)y * art.w];
         for (int x = r.left; x < r.right; x++)
-            if (from[x] != plain[x]) px[(size_t)y * pitch + x] = from[x];
+            if (from[x] != plain[x] && (PtInRect(&art.controls[control].to, POINT{ x, y }) || HdControlAt(art, x, y) < 0)) px[(size_t)y * pitch + x] = from[x];
     }
 }
 
@@ -819,10 +852,10 @@ static std::string Capitals(const char* text)
 }
 
 // Where a text drawn with TextLeft ends.
-static int TextEnd(const HdMenuArt& art, const char* text, int w, int h)
+static int TextEnd(const HdMenuArt& art, const char* text, int w, int h, int textSize = 0)
 {
     if (!*text) return 0;
-    const std::vector<uint8_t>& mask = TextMask(art, text, w, h, TextLeft);
+    const std::vector<uint8_t>& mask = TextMask(art, text, w, h, TextLeft, textSize);
     for (int x = w - 1; x >= 0; x--)
         for (int y = 0; y < h; y++)
             if (mask[(size_t)y * w + x]) return x + 1;
@@ -852,26 +885,52 @@ static void LimitName(const HdMenuArt& art, uintptr_t editor, const std::string&
     At<int>(editor, addr::ED_MaxWidth) = room ? 0x7FFF : 0;
 }
 
-// The players, as the game's own list has them; the name being typed comes from its editor.
-static void DrawPlayers(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t list, POINT mouse)
+static RECT ListRow(const HdMenuArt& art, uintptr_t list, int row)
+{
+    const int rows = At<int>(list, addr::LS_Rows), height = art.list.bottom - art.list.top;
+    return { art.listName, art.list.top + row * height / rows,
+             art.listNumber - (art.scroll.right - art.scroll.left), art.list.top + (row + 1) * height / rows };
+}
+
+// Calls draw(item, place of its text, selected) for the rows in view, over the strip of the selected one.
+template <typename F>
+static void DrawRows(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t list, uintptr_t itemVt, F draw)
 {
     ListScrollTo(list, At<int>(list, addr::LS_First));     // the game leaves a gap when players are deleted
     const int rows = At<int>(list, addr::LS_Rows), first = At<int>(list, addr::LS_First), selected = At<int>(list, addr::LS_Selected);
-    const uintptr_t nodes = list + addr::LS_Nodes, editing = At<uintptr_t>(list, addr::LS_Editing);
-    const int height = art.list.bottom - art.list.top;
-    const int narrower = art.scroll.right - art.scroll.left, numbers = art.listNumber - narrower;
+    const uintptr_t nodes = list + addr::LS_Nodes;
     int i = 0;
     for (uintptr_t n = At<uintptr_t>(nodes, 4); n && n != nodes && i < first + rows; n = At<uintptr_t>(n, 4), i++) {
         const uintptr_t item = At<uintptr_t>(n, 8);
-        if (i < first || !item || *(uintptr_t*)item != addr::VT_PlayerItem) continue;
-        const int row = i - first;
-        RECT r = { art.listName, art.list.top + row * height / rows, numbers, art.list.top + (row + 1) * height / rows };
-        const TextInk ink = i == selected ? InkDark : InkQuiet;
+        if (i < first || !item || *(uintptr_t*)item != itemVt) continue;
+        const RECT r = ListRow(art, list, i - first);
         if (i == selected) {
-            const int top = (r.top + r.bottom - art.rowH) / 2, w = (std::min)(art.rowW, (int)(art.list.right - art.list.left) - narrower);
+            const int top = (r.top + r.bottom - art.rowH) / 2, w = (std::min)(art.rowW, (int)(art.scroll.left - art.list.left));
             for (int y = (std::max)(0, -top); y < art.rowH && top + y < art.h; y++)
                 memcpy(px + (size_t)(top + y) * pitch + art.list.left, &art.row[(size_t)y * art.rowW], w * 2);
         }
+        draw(item, r, i == selected);
+    }
+}
+
+static void DrawTextCursor(const HdMenuArt& art, uint16_t* px, int pitch, const RECT& r, uintptr_t editor, const std::string& text, bool dark)
+{
+    if (!At<uint8_t>(editor, addr::ED_CursorVisible)) return;
+    const std::string before = text.substr(0, (std::max)(0, At<int>(editor, addr::ED_Cursor)));
+    const int spaces = (int)(before.size() - (before.find_last_not_of(' ') + 1));
+    const int x0 = r.left + TextEnd(art, before.c_str(), r.right - r.left, r.bottom - r.top) + 3 + spaces * art.textSize / 3;
+    const int y0 = (r.top + r.bottom + art.textSize) / 2 - 4;
+    for (int y = y0; y < y0 + 3; y++)
+        for (int x = x0; x < (std::min)(x0 + art.textSize / 2, (int)r.right); x++) px[(size_t)y * pitch + x] = dark ? 3 << 11 | 5 << 5 | 1 : 0xFFFF;
+}
+
+// The players, as the game's own list has them; the name being typed comes from its editor.
+static void DrawPlayers(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t list, POINT mouse)
+{
+    const uintptr_t editing = At<uintptr_t>(list, addr::LS_Editing);
+    DrawRows(art, px, pitch, list, addr::VT_PlayerItem, [&](uintptr_t item, RECT r, bool selected) {
+        const TextInk ink = selected ? InkDark : InkQuiet;
+        const RECT row = r;
         char number[16];
         sprintf_s(number, "(%d)", At<int>(item, addr::PI_Number));
         DrawMenuText(art, px, pitch, r, number, TextRight, ink);
@@ -879,16 +938,88 @@ static void DrawPlayers(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t
         const uintptr_t editor = item == editing ? At<uintptr_t>(item, addr::PI_Editor) : 0;
         const std::string name = Capitals(editor ? At<const char*>(editor, addr::ED_Text) : At<const char*>(item, addr::PI_Name));
         DrawMenuText(art, px, pitch, r, name.c_str(), TextLeft, ink);
-        if (editor) LimitName(art, editor, name, r.right - r.left, r.bottom - r.top);
-        if (!editor || !At<uint8_t>(editor, addr::ED_CursorVisible)) continue;
-        const std::string before = name.substr(0, (std::max)(0, At<int>(editor, addr::ED_Cursor)));
-        const int spaces = (int)(before.size() - (before.find_last_not_of(' ') + 1));
-        const int x0 = r.left + TextEnd(art, before.c_str(), r.right - r.left, r.bottom - r.top) + 3 + spaces * art.textSize / 3;
-        const int y0 = (r.top + r.bottom + art.textSize) / 2 - 4;
-        for (int y = y0; y < y0 + 3; y++)
-            for (int x = x0; x < (std::min)(x0 + art.textSize / 2, numbers); x++) px[(size_t)y * pitch + x] = ink == InkDark ? 3 << 11 | 5 << 5 | 1 : 0xFFFF;
+        if (!editor) return;
+        LimitName(art, editor, name, r.right - r.left, r.bottom - r.top);
+        r.right = row.right;
+        DrawTextCursor(art, px, pitch, r, editor, name, selected);
+    });
+    DrawScrollBar(art, px, pitch, list, mouse);
+}
+
+// Without the game's colour codes: a tab and three digits.
+static std::string PlainText(const char* text)
+{
+    std::string s;
+    for (const char* p = text ? text : ""; *p; p++) {
+        if (*p == '\t' && p[1] && p[2] && p[3]) p += 3;
+        else if (*p != '\t') s += *p;
     }
-    if (art.scroll.right) DrawScrollBar(art, px, pitch, list, mouse);
+    return Capitals(s.c_str());
+}
+
+// The size at which a text fits: the screen's, or a smaller one.
+static int FitText(const HdMenuArt& art, const char* text, int w, int h)
+{
+    int size = art.textSize;
+    while (size > 16 && TextEnd(art, text, w + art.textSize, h, size) > w) size -= 2;
+    return size;
+}
+
+static uintptr_t ListItem(uintptr_t list, int index)
+{
+    const uintptr_t nodes = list + addr::LS_Nodes;
+    for (uintptr_t n = At<uintptr_t>(nodes, 4); index >= 0 && n && n != nodes; n = At<uintptr_t>(n, 4))
+        if (!index--) return At<uintptr_t>(n, 8);
+    return 0;
+}
+
+// The insignia opens the results of the selected mission, once it has any (0x7c3dc0).
+static bool HasResults(uintptr_t panel, uintptr_t list)
+{
+    const uintptr_t item = ListItem(list, At<int>(list, addr::LS_Selected));
+    const int level = At<int>(panel, addr::MS_Level);
+    if (!item || *(uintptr_t*)item != addr::VT_MissionItem || level < 0 || level >= kLevels) return false;
+    const int state = At<int>(item, addr::MI_State + level * 4);
+    return state != 0 && state != 2 && At<int>(item, addr::MI_Points + level * 4) > 0;
+}
+
+static void DrawInsignia(const HdMenuArt& art, uint16_t* px, int pitch, int rank, bool hot)
+{
+    if (rank < 1 || rank > kRanks) return;
+    const int w = art.insignia.right - art.insignia.left, h = art.insignia.bottom - art.insignia.top;
+    const int above = (rank - 1 + (hot ? kRanks : 0)) * h;
+    const uint8_t* src = &art.ranks[(size_t)(h * kRanks * 2 - 1 - above) * art.ranksPitch];
+    DrawSprite(art, px, pitch, src, art.ranksPitch, w, w, h, art.insignia.left, art.insignia.top);
+}
+
+static void DrawMissions(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t panel, uintptr_t list, POINT mouse)
+{
+    const int level = At<int>(panel, addr::MS_Level);
+    if (level >= 0 && level < kLevels) DrawHighlight(art, px, pitch, art.level + level);
+    DrawRows(art, px, pitch, list, addr::VT_MissionItem, [&](uintptr_t item, const RECT& r, bool selected) {
+        const char* name = At<const char*>(item, addr::MI_Name);
+        DrawMenuText(art, px, pitch, r, PlainText(name ? name : At<const char*>(item, addr::MI_File)).c_str(), TextLeft, selected ? InkDark : InkQuiet);
+    });
+    DrawScrollBar(art, px, pitch, list, mouse);
+
+    const uintptr_t keys = At<uintptr_t>(panel, addr::MS_Key), item = keys ? ListItem(keys, 0) : 0;
+    const uintptr_t editor = item && *(uintptr_t*)item == addr::VT_KeyItem && At<uintptr_t>(keys, addr::LS_Editing) ? At<uintptr_t>(item, addr::PI_Editor) : 0;
+    if (editor) {
+        const std::string key = Capitals(At<const char*>(editor, addr::ED_Text));
+        DrawMenuText(art, px, pitch, art.key, key.c_str(), TextLeft);
+        DrawTextCursor(art, px, pitch, art.key, editor, key, false);
+    }
+
+    void* players = *(void**)addr::G_Players;
+    void* player = players ? ((void*(__thiscall*)(void*))addr::CurrentPlayer)(players) : nullptr;
+    if (!player) return;
+    const std::string name = Capitals(At<const char*>((uintptr_t)player, addr::PL_Name));
+    const RECT& n = art.playerName;
+    DrawMenuText(art, px, pitch, n, name.c_str(), TextLeft, InkNormal, FitText(art, name.c_str(), n.right - n.left, n.bottom - n.top));
+    const int rank = ((int(__thiscall*)(void*))addr::PlayerRank)(player);
+    if (rank <= 0) return;
+    DrawMenuText(art, px, pitch, art.rankName, PlainText(((const char*(__cdecl*)(int))addr::RankName)(rank)).c_str());
+    DrawInsignia(art, px, pitch, rank, HasResults(panel, list) && HdControlAt(art, mouse.x, mouse.y) == art.rank);
 }
 
 static void DrawPopup(const HdMenuArt& screen, uint16_t* px, int pitch, uintptr_t popup, POINT mouse)
@@ -964,7 +1095,9 @@ static void MenuHdComposite(void* canvas)
         DrawThumb(art, px, pitch, art.enemyViewPins[g_cfg.enemyView ? 0 : 1], (art.enemyView.top + art.enemyView.bottom) / 2,
                   g_enemyViewDragged || (!blocked && dragged < 0 && PtInRect(&art.enemyView, mouse)));
     const uintptr_t list = art.list.right ? ListObject(panel) : 0;
-    if (list) DrawPlayers(art, px, pitch, list, blocked ? POINT{ -1, -1 } : mouse);
+    const POINT over = blocked ? POINT{ -1, -1 } : mouse;
+    if (list && art.level >= 0) DrawMissions(art, px, pitch, panel, list, over);
+    else if (list) DrawPlayers(art, px, pitch, list, over);
     if (popup) DrawPopup(art, px, pitch, popup, MenuBlocksGame() ? POINT{ -1, -1 } : mouse);
     UnlockSurface(surf);
     if (!MenuBlocksGame()) DrawRealCursor(canvas);
