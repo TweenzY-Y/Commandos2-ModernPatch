@@ -681,7 +681,9 @@ static bool MenuBlocksGame();
 static void MenuDraw(void* canvas);
 static void PauseComposite(void* canvas);
 static bool g_menuHdActive;            // redesigned menu screens, see menu_hd.h
+static uintptr_t g_introPanel;         // the introduction's, once it has shown an HD video, see video_hd.h
 static void MenuHdUpdate();
+static void SceneVideoUpdate();
 static void MenuHdComposite(void* canvas);
 static bool MenuHdMapPoint(int& x, int& y);
 static bool MenuHdHandleMessage(UINT msg, WPARAM wp, LPARAM lp);
@@ -713,6 +715,7 @@ static void __fastcall Hook_Update(void* self, void* edx)
     LoadScreenRestoreMode();
     PauseUpdate();
     MenuHdUpdate();
+    SceneVideoUpdate();
 
     uintptr_t mision = *(uintptr_t*)addr::G_Mision;
     if (mision != g_lastMission) { ResetCams(); g_lastMission = mision; }
@@ -1921,7 +1924,8 @@ static void __fastcall Hook_MenuLayoutScreenSize(void* self, void* edx, int* out
 {
     ((PFN_GetScreenSize)addr::GetScreenSize)(self, edx, out);
     const bool force = g_forceMenuSize || (g_gog && PauseMenuIsCurrent());
-    if ((g_cfg.pauseScale && force) || g_menuHdActive) { out[0] = 640; out[1] = 480; }
+    // The main menu is laid out right after the introduction, still in its display mode.
+    if ((g_cfg.pauseScale && force) || g_menuHdActive || g_introPanel) { out[0] = 640; out[1] = 480; }
 }
 static void __fastcall Hook_PauseLayout(void* self, void* edx)
 {
@@ -4609,6 +4613,7 @@ static void UseGogAddresses()
 
 #include "key_presets.h"
 #include "menu_hd.h"
+#include "video_hd.h"
 #include "controls_hd.h"
 #include "settings_menu.h"
 
@@ -4675,6 +4680,7 @@ static void Init()
         sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);
         g_menuHdEnabled = GetPrivateProfileIntA(MOD_NAME, "HDMenuArt", 1, ini) != 0;
         if (g_menuHdEnabled) PatchScaledPauseOnce();   // shares its layout and mouse hooks
+        if (g_menuHdEnabled) PatchVideos();
     }
     // Load the DirectDraw backend now, so cnc-ddraw can install its input
     // hooks before the game creates its DirectInput devices.

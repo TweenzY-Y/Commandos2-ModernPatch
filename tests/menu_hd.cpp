@@ -342,6 +342,37 @@ int main(int argc, char** argv)
         c = ControlsScreen();
     }
 
+    // The HD version of a video is used only if the player has it.
+    {
+        char temp[MAX_PATH], hd[MAX_PATH];
+        GetTempPathA(MAX_PATH, temp);
+        std::string dir = std::string(temp) + "c2m_videos";
+        const std::string folders[] = { dir, dir + "\\" MOD_NAME, dir + "\\" MOD_NAME "\\hd", dir + "\\" MOD_NAME "\\hd\\videos" };
+        for (const std::string& f : folders) CreateDirectoryA(f.c_str(), nullptr);
+        CHECK(!HdVideoPath(dir.c_str(), "DATA\\WOFIP\\DataRO.pop", hd));
+        const std::string file = folders[3] + "\\DATARO.pop";
+        FILE* f = nullptr;
+        fopen_s(&f, file.c_str(), "wb");
+        if (f) fclose(f);
+        CHECK(HdVideoPath(dir.c_str(), "DATA\\WOFIP\\DataRO.pop", hd));
+        CHECK(!strcmp(hd, MOD_NAME "\\hd\\videos\\DataRO.pop"));
+        CHECK(!HdVideoPath(dir.c_str(), "DATA\\WOFIP\\", hd));   // the folder itself
+        DeleteFileA(file.c_str());
+        for (int k = 3; k >= 0; --k) RemoveDirectoryA(folders[k].c_str());
+    }
+
+    // Videos fill the screen without changing their shape.
+    {
+        VideoRect v = FitVideo(1920, 720, 1920, 1080);
+        CHECK(v.x == 0 && v.y == 180 && v.w == 1920 && v.h == 720);
+        v = FitVideo(1440, 1080, 1920, 1080);
+        CHECK(v.x == 240 && v.y == 0 && v.w == 1440 && v.h == 1080);
+        v = FitVideo(1440, 1080, 2560, 1440);
+        CHECK(v.x == 320 && v.y == 0 && v.w == 1920 && v.h == 1440);
+        v = FitVideo(1920, 720, 800, 600);
+        CHECK(v.x == 0 && v.y == 150 && v.w == 800 && v.h == 300);
+    }
+
     // The real pack, when its folder is given.
     if (argc > 1) {
         const std::string dir = argv[1];

@@ -607,6 +607,10 @@ static void MenuHdUpdate()
     // Any other screen of the main menu is 640x480. Leaving the main menu altogether,
     // the next screen has already set its own resolution.
     else if (g_menuHdActive && mainMenu) MenuHdSetMode(640, 480);
+    if (g_introPanel && mainMenu && At<uintptr_t>(mainMenu, addr::MM_Panel) != g_introPanel) {
+        if (!active) MenuHdSetMode(640, 480);
+        g_introPanel = 0;
+    }
     g_menuHdActive = active;
 }
 
