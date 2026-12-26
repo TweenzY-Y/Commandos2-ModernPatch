@@ -39,6 +39,19 @@ namespace addr {
     static uintptr_t VT_SaveGameItem = 0xB1818C;  // CObjeto_V_CLista_SavePartidas, like VT_SaveItem
     static uintptr_t VT_InGamePanel  = 0xB194AC;  // CPantallaMenuInGame, same +0x94
     static uintptr_t VT_MedalsPanel  = 0xB18BAC;  // CPantallaMenuCondec, same +0x94
+    // The screens after a mission, and the object that has them; J_Notices of the game.
+    static uintptr_t VT_Notices      = 0xB1662C;
+    static uintptr_t VT_NoticeDone   = 0xB17ADC;  // CPantallaAvisoMisionCompleta
+    static uintptr_t VT_NoticeScore  = 0xB1793C;  // CPantallaAvisoIntendenciaScore
+    static uintptr_t VT_ScorePanel   = 0xB18C64;  // CPantallaMenuScore: the same one in the main menu, same +0x94
+    static uintptr_t PreviousRank    = 0x4168D0;  // thiscall(player): before the mission
+    static uintptr_t GameText        = 0x8DFE10;  // thiscall(*G_Texts, id, 0)
+    static uintptr_t G_Texts         = 0xBCBB10;
+    static uintptr_t LevelNumber     = 0x48A0C0;  // cdecl()
+    static uintptr_t LevelName       = 0x48A050;  // cdecl(number)
+    constexpr int J_Notices = 0x94, NT_Score = 0x14, NT_Current = 0x1c, NT_Text = 0x28;
+    // Of the results: the texts at the right and which page is shown (2 = the medal).
+    constexpr int SC_Time = 0xd0, SC_Loaded = 0xd9, SC_Key = 0x108, SC_Page = 0x118;
     static uintptr_t G_Medals        = 0xBB9D40;  // ten of 0x18 bytes: ..., byte won, name of the mission
     static uintptr_t G_Players       = 0xBCBAE4;  // the player who was chosen
     static uintptr_t CurrentPlayer   = 0x41A750;  // thiscall(*G_Players)
@@ -110,6 +123,12 @@ struct HdMenuArt {
     int ranksPitch = 0;
     int saveDate = 0, saveTime = 0; // saved games: left edges of these columns
     bool medals = false;            // the controls are the medals, hover.bmp has them all
+    bool anywhere = false;          // no controls: a click anywhere goes on
+    RECT notice = {};               // a text of the game
+    int scoreY = 0, scoreRowH = 0, scoreX = 0, scoreStep = 0;   // centre of the first medal of the results, and the next ones
+    int medalW = 0, medalH = 0, medalPitch = 0;
+    std::vector<uint8_t> medal;
+    RECT facts[4] = {}, promotion = {};     // time, difficulty, times loaded, mission's key
     RECT message = {};              // the question, in the confirmation box
     int textSize = 0;
     char face[LF_FACESIZE] = {};
@@ -126,6 +145,7 @@ static HdMenuArt g_menuArts[] = {
 };
 // Drawn over any of them; black pixels are transparent.
 static HdMenuArt g_confirmArt = { "confirm" }, g_noticeArt = { "notice" };
+static HdMenuArt g_doneArt = { "completed" }, g_scoreArt = { "results" }, g_awardArt = { "congratulations" };
 static HdMenuArt* g_menuArt = nullptr;   // of the screen being shown while g_menuHdActive
 static bool g_menuHdEnabled = false;
 // A place on the original screens where nothing reacts to the mouse.
@@ -267,6 +287,21 @@ static bool LoadMenuLayout(const char* ini, HdMenuArt& art)
             art.scroll.left - art.listName < art.list.right - art.scroll.left ||
             art.scroll.bottom - art.scroll.top < 4 * (art.scroll.right - art.scroll.left)) return false;
     }
+    int anywhere;
+    art.anywhere = ReadInts(ini, "screen", "anywhere", &anywhere, 1) && anywhere;
+    if (ReadRect(ini, "notice", "rect", &art.notice) && !inside(art.notice)) return false;
+    int two[2];
+    if (ReadInts(ini, "results", "medal", size, 2)) {
+        if (size[0] < 1 || size[1] < 1 || size[0] > 512 || size[1] > 512 || !ReadInts(ini, "results", "rows", two, 2)) return false;
+        art.medalW = size[0]; art.medalH = size[1];
+        art.scoreY = two[0]; art.scoreRowH = two[1];
+        if (!ReadInts(ini, "results", "medals", two, 2)) return false;
+        art.scoreX = two[0]; art.scoreStep = two[1];
+        const char* const keys[] = { "time", "difficulty", "loaded", "key" };
+        for (int i = 0; i < 4; i++)
+            if (!ReadRect(ini, "results", keys[i], &art.facts[i]) || !inside(art.facts[i])) return false;
+        if (!ReadRect(ini, "results", "promotion", &art.promotion) || !inside(art.promotion)) return false;
+    }
     art.controls.clear();
     art.sliders.clear();
     char section[16];
@@ -314,7 +349,7 @@ static bool LoadMenuLayout(const char* ini, HdMenuArt& art)
         art.thumbW = size[0]; art.thumbH = size[1];
         art.thumbCenter = { center[0], center[1] };
     }
-    return !art.controls.empty() || !art.sliders.empty();
+    return art.anywhere || !art.controls.empty() || !art.sliders.empty();
 }
 
 // Checks every run, so that drawing a frame needs no tests.
@@ -413,7 +448,11 @@ static bool MenuArtReady(HdMenuArt& art)
     sprintf_s(path, "%s\\normal.bmp", dir);
     if (!LoadMenuBitmap(path, art.w, art.h, art.normal)) return false;
     sprintf_s(path, "%s\\hover.bmp", dir);
-    if (!LoadMenuBitmap(path, art.w, art.h, art.hover)) return false;
+    if (!art.anywhere && !LoadMenuBitmap(path, art.w, art.h, art.hover)) return false;
+    if (art.medalW) {
+        sprintf_s(path, "%s\\medal.bmp", dir);
+        if (!ReadBitmap24(path, art.medalW * 2, art.medalH, art.medal, &art.medalPitch)) return false;
+    }
     if (art.thumbW) {
         sprintf_s(path, "%s\\thumb.bmp", dir);
         if (!ReadBitmap24(path, art.thumbW * 2, art.thumbH * 2, art.thumb, &art.thumbPitch)) return false;
@@ -452,6 +491,7 @@ static bool ControlsHandleMessage(const HdMenuArt& art, UINT msg, WPARAM wp, LPA
 // The message box over the panel, null without one.
 static uintptr_t CurrentPopup(uintptr_t mainMenu, uintptr_t panel)
 {
+    if (*(uintptr_t*)mainMenu == addr::VT_Notices) return 0;
     const uintptr_t nodes = panel + addr::W_Children;
     for (uintptr_t n = At<uintptr_t>(nodes, 4); n && n != nodes; n = At<uintptr_t>(n, 4)) {
         const uintptr_t w = At<uintptr_t>(n, 8);
@@ -523,6 +563,32 @@ static POINT PopupToOriginal(const HdMenuArt& screen, uintptr_t popup, int x, in
 // but the display stays in the mission's resolution.
 static bool IsMissionMenu(uintptr_t screen) { return screen && *(uintptr_t*)screen == addr::VT_MenuInGame; }
 
+// The results of a mission, for the screen after it and for the one in the main menu.
+static uintptr_t Score()
+{
+    const uintptr_t notices = At<uintptr_t>(*(uintptr_t*)addr::G_Juego, addr::J_Notices);
+    return notices ? At<uintptr_t>(notices, addr::NT_Score) : 0;
+}
+
+static HdMenuArt* ScoreArt()
+{
+    const uintptr_t score = Score();
+    if (!score) return nullptr;
+    return At<int>(score, addr::SC_Page) == 2 ? &g_awardArt : &g_scoreArt;
+}
+
+// The screen shown after a mission. `screen`: the object that has them all.
+static uintptr_t CurrentNotice(uintptr_t screen, HdMenuArt** art)
+{
+    const uintptr_t notice = At<uintptr_t>(screen, addr::NT_Current);
+    if (!notice) return 0;
+    if (*(uintptr_t*)notice == addr::VT_NoticeDone) *art = &g_doneArt;
+    if (*(uintptr_t*)notice == addr::VT_NoticeScore) *art = ScoreArt();
+    return *art ? notice : 0;
+}
+
+static bool IsNotices(uintptr_t screen) { return screen && *(uintptr_t*)screen == addr::VT_Notices; }
+
 // The panel of the main menu, or of the menu of a mission, and its art (null when the
 // screen, or a message box over it, has not been redesigned). `screen`: that menu, or null.
 static uintptr_t CurrentMenuPanel(uintptr_t* screen, HdMenuArt** art)
@@ -530,6 +596,7 @@ static uintptr_t CurrentMenuPanel(uintptr_t* screen, HdMenuArt** art)
     *art = nullptr;
     uintptr_t j = *(uintptr_t*)addr::G_Juego;
     uintptr_t scr = j ? CurrentScreen(j) : 0;
+    if (IsNotices(scr)) return CurrentNotice(*screen = scr, art);
     const bool mission = IsMissionMenu(scr);
     *screen = scr && (mission || *(uintptr_t*)scr == addr::VT_MainMenu) ? scr : 0;
     if (!*screen || (mission && !g_pauseScaleActive)) return 0;
@@ -540,6 +607,7 @@ static uintptr_t CurrentMenuPanel(uintptr_t* screen, HdMenuArt** art)
     if (owner != (int)mission || (main && At<uint8_t>(panel, addr::MP_OtherLayout))) return 0;
     for (HdMenuArt& a : g_menuArts)
         if (*(uintptr_t*)panel == *a.panelVt && (a.owner < 0 || a.owner == owner)) *art = &a;
+    if (*(uintptr_t*)panel == addr::VT_ScorePanel) *art = ScoreArt();
     return *art ? panel : 0;
 }
 
@@ -1144,6 +1212,38 @@ static void DrawMedals(const HdMenuArt& art, uint16_t* px, int pitch, POINT mous
     if (box.top >= 0) DrawMenuText(art, px, pitch, box, name.c_str());
 }
 
+// How the mission went: up to five medals for each thing, dashes for none.
+static void DrawResults(const HdMenuArt& art, uint16_t* px, int pitch)
+{
+    static const int rows[] = { 0xe0, 0xe4, 0xec, 0xf0, 0xf4, 0xe8, 0xf8, 0xfc, 0x100 };   // top to bottom
+    const uintptr_t score = Score();
+    if (!score) return;
+    for (int i = 0; i < 9; i++) {
+        const int count = At<int>(score, rows[i]), y = art.scoreY + i * art.scoreRowH;
+        if (count < 1 || count > 5) {
+            const int x = art.scoreX - art.medalW / 2;
+            const RECT r = { x, y - art.textSize, x + art.scoreStep * 2, y + art.textSize };
+            if (y >= art.textSize && r.right <= art.w && r.bottom <= art.h) DrawMenuText(art, px, pitch, r, "---", TextLeft, InkQuiet);
+        }
+        else for (int n = 0; n < count; n++)
+            DrawSprite(art, px, pitch, &art.medal[(size_t)(art.medalH - 1) * art.medalPitch], art.medalPitch, art.medalW, art.medalW, art.medalH,
+                       art.scoreX + n * art.scoreStep - art.medalW / 2, y - art.medalH / 2);
+    }
+    const int level = ((int(__cdecl*)())addr::LevelNumber)();
+    const char* const facts[] = { &At<char>(score, addr::SC_Time), ((const char*(__cdecl*)(int))addr::LevelName)(level),
+                                  &At<char>(score, addr::SC_Loaded), At<const char*>(score, addr::SC_Key) };
+    for (int i = 0; i < 4; i++) DrawMenuText(art, px, pitch, art.facts[i], PlainText(facts[i]).c_str(), TextLeft);
+
+    void* players = *(void**)addr::G_Players;
+    void* player = players ? ((void*(__thiscall*)(void*))addr::CurrentPlayer)(players) : nullptr;
+    if (!player) return;
+    const int rank = ((int(__thiscall*)(void*))addr::PlayerRank)(player);
+    if (rank <= ((int(__thiscall*)(void*))addr::PreviousRank)(player)) return;
+    std::string promoted = PlainText(((const char*(__thiscall*)(void*, uint32_t, int))addr::GameText)(*(void**)addr::G_Texts, 'PROM', 0));
+    while (!promoted.empty() && (promoted.back() == ':' || promoted.back() == ' ')) promoted.pop_back();     // the English text has its own
+    DrawMenuText(art, px, pitch, art.promotion, (promoted + ": " + PlainText(((const char*(__cdecl*)(int))addr::RankName)(rank))).c_str());
+}
+
 static void DrawPopup(const HdMenuArt& screen, uint16_t* px, int pitch, uintptr_t popup, POINT mouse)
 {
     const HdMenuArt& box = *PopupArt(popup);
@@ -1255,6 +1355,8 @@ static void MenuHdComposite(void* canvas)
     else if (list && art.saveDate) DrawSaves(art, px, pitch, list, *(uintptr_t*)panel == addr::VT_SavesPanel ? addr::VT_SaveItem : addr::VT_SaveGameItem);
     else if (list) DrawPlayers(art, px, pitch, list, over);
     if (art.medals) DrawMedals(art, px, pitch, over);
+    if (art.medalW) DrawResults(art, px, pitch);
+    if (art.notice.right) DrawMenuText(art, px, pitch, art.notice, PlainText(At<const char*>(mainMenu, addr::NT_Text)).c_str());
     if (popup) DrawPopup(art, px, pitch, popup, MenuBlocksGame() ? POINT{ -1, -1 } : mouse);
     if (!fits) StretchPicture(px, art.w, art.h, screen, screenPitch, screenW, screenH);
     UnlockSurface(surf);

@@ -199,6 +199,39 @@ int main(int argc, char** argv)
         *(uintptr_t*)w = 0;
     }
 
+    // After a mission: no controls, and the results' second page is the medal.
+    {
+        const std::string still = "[screen]\nsize=1920,1080\n";
+        const std::string rest = "[text]\nsize=36\n[results]\nrows=152,91\nmedals=940,84\nmedal=54,79\ntime=0,0,9,9\ndifficulty=0,0,9,9\nloaded=0,0,9,9\n";
+        HdMenuArt none, half, whole;
+        CHECK(!LoadText((still + rest + "key=0,0,9,9\npromotion=0,0,9,9\n").c_str(), none));
+        CHECK(!LoadText((still + "anywhere=1\n" + rest).c_str(), half));
+        CHECK(LoadText((still + "anywhere=1\n" + rest + "key=0,0,9,9\npromotion=0,0,9,9\n").c_str(), whole) && whole.anywhere && whole.medalH == 79);
+
+        static uint8_t game[0x100], notices[0x40], score[0x120], done[0x100], photo[0x100];
+        uintptr_t juego = (uintptr_t)game;
+        const uintptr_t old = addr::G_Juego, n = (uintptr_t)notices;
+        addr::G_Juego = (uintptr_t)&juego;
+        *(uintptr_t*)notices = addr::VT_Notices;
+        *(uintptr_t*)score = addr::VT_NoticeScore;
+        *(uintptr_t*)done = addr::VT_NoticeDone;
+        At<uintptr_t>(juego, addr::J_Notices) = n;
+        At<uintptr_t>(n, addr::NT_Score) = (uintptr_t)score;
+        HdMenuArt* art = nullptr;
+        CHECK(IsNotices(n) && !IsNotices(0) && !CurrentNotice(n, &art) && !art);
+        At<uintptr_t>(n, addr::NT_Current) = (uintptr_t)done;
+        CHECK(CurrentNotice(n, &art) == (uintptr_t)done && art == &g_doneArt);
+        At<uintptr_t>(n, addr::NT_Current) = (uintptr_t)score;
+        At<int>((uintptr_t)score, addr::SC_Page) = 3;
+        CHECK(CurrentNotice(n, &art) == (uintptr_t)score && art == &g_scoreArt);
+        At<int>((uintptr_t)score, addr::SC_Page) = 2;
+        CHECK(CurrentNotice(n, &art) && art == &g_awardArt);
+        art = nullptr;
+        At<uintptr_t>(n, addr::NT_Current) = (uintptr_t)photo;      // a screen not redesigned
+        CHECK(!CurrentNotice(n, &art) && !art);
+        addr::G_Juego = old;
+    }
+
     // The same picture on a screen of another size: edges stay, flat areas keep their colour.
     {
         const uint16_t two[] = { 0xF800, 0x001F, 0xF800, 0x001F };
