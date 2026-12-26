@@ -189,6 +189,13 @@ int main(int argc, char** argv)
         CHECK(!LoadText(saves.c_str(), bad7));                // a list without either
         *(uintptr_t*)panel = addr::VT_SaveGamePanel;
         CHECK(ListObject(panel) == w);
+
+        // Medals: always the ten the game has.
+        std::string medals = "[screen]\nsize=1920,1080\n[text]\nsize=34\n[medals]\ncount=10\n";
+        HdMenuArt nine, ten;
+        for (int i = 0; i < 9; i++) medals += "[control" + std::to_string(i) + "]\nto=0,0,10,10\nfrom=1,1\n";
+        CHECK(!LoadText(medals.c_str(), nine));
+        CHECK(LoadText((medals + "[control9]\nto=0,0,10,10\nfrom=1,1\n").c_str(), ten) && ten.medals && !lg.medals);
         *(uintptr_t*)w = 0;
     }
 

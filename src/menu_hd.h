@@ -4,7 +4,7 @@
 // game's own 640x480 drawing. The game keeps laying out and handling its original
 // controls: the mouse is translated from the new controls to the old ones.
 //
-// Pack: <game>\Commandos2-ModernPatch\hd\{main,options,sound,game,controls,players,missions,load,confirm,notice}\
+// Pack: <game>\Commandos2-ModernPatch\hd\{main,options,sound,game,controls,players,missions,load,medals,confirm,notice}\
 //       and, of the menu opened in a mission, {ingame,ingame-options,ingame-game,save}\
 //   normal.bmp, hover.bmp   the whole screen, with no / every control highlighted
 //   thumb.bmp               slider pin: colour | coverage, normal over highlighted
@@ -38,12 +38,15 @@ namespace addr {
     static uintptr_t VT_SaveGamePanel = 0xB181B4; // CPantallaMenuSavePartidas, same +0x94
     static uintptr_t VT_SaveGameItem = 0xB1818C;  // CObjeto_V_CLista_SavePartidas, like VT_SaveItem
     static uintptr_t VT_InGamePanel  = 0xB194AC;  // CPantallaMenuInGame, same +0x94
+    static uintptr_t VT_MedalsPanel  = 0xB18BAC;  // CPantallaMenuCondec, same +0x94
+    static uintptr_t G_Medals        = 0xBB9D40;  // ten of 0x18 bytes: ..., byte won, name of the mission
     static uintptr_t G_Players       = 0xBCBAE4;  // the player who was chosen
     static uintptr_t CurrentPlayer   = 0x41A750;  // thiscall(*G_Players)
     static uintptr_t PlayerRank      = 0x4168A0;  // thiscall(player): at the difficulty chosen, 0 = none yet
     static uintptr_t RankName        = 0x5907F0;  // cdecl(rank)
     constexpr int PP_List = 0xd8, MS_List = 0xd0, MS_Key = 0xd4, MS_Level = 0xe8, PL_Name = 0x2c;
     constexpr int LG_List = 0xcc;           // also of Save Game
+    constexpr int MD_Size = 0x18, MD_Won = 0x10, MD_Name = 0x14;
     // Of a slot: the saved game's name (or "unused slot"), time and date, whether it is used, its number.
     constexpr int SI_Name = 0xc, SI_Time = 0x10, SI_Date = 0x14, SI_Used = 0x18, SI_Slot = 0x1c;
     // Of a mission: its name (or the file's), and per difficulty the points and the state
@@ -70,6 +73,7 @@ namespace addr {
     constexpr int MM_Panel = 0xc, MM_Popup = 0x18, OP_Owner = 0x94, OP_Mode = 0xd4;
 }
 
+constexpr int kMedals = 10;
 struct HdControl { RECT to; POINT from; };
 // Slides horizontally: x maps linearly from `to` to fromX0..fromX1.
 struct HdSlider { RECT to; int fromX0, fromX1, fromY; int field; RECT value; };
@@ -105,6 +109,7 @@ struct HdMenuArt {
     std::vector<uint8_t> ranks;     // the insignias, plain and lit
     int ranksPitch = 0;
     int saveDate = 0, saveTime = 0; // saved games: left edges of these columns
+    bool medals = false;            // the controls are the medals, hover.bmp has them all
     RECT message = {};              // the question, in the confirmation box
     int textSize = 0;
     char face[LF_FACESIZE] = {};
@@ -115,7 +120,7 @@ static HdMenuArt g_menuArts[] = {
     { "sound", &addr::VT_SoundPanel, -1 }, { "game", &addr::VT_GamePanel },
     { "controls", &addr::VT_ControlsPanel }, { "players", &addr::VT_PlayersPanel },
     { "missions", &addr::VT_MissionsPanel }, { "load", &addr::VT_SavesPanel, -1 },
-    { "ingame", &addr::VT_InGamePanel, 1 },
+    { "medals", &addr::VT_MedalsPanel }, { "ingame", &addr::VT_InGamePanel, 1 },
     { "ingame-options", &addr::VT_OptionsPanel, 1 }, { "ingame-game", &addr::VT_GamePanel, 1 },
     { "save", &addr::VT_SaveGamePanel, 1 },
 };
@@ -282,6 +287,9 @@ static bool LoadMenuLayout(const char* ini, HdMenuArt& art)
         if (ReadRect(ini, section, "value", &s.value) && !inside(s.value)) return false;
         art.sliders.push_back(s);
     }
+    int medals;
+    art.medals = ReadInts(ini, "medals", "count", &medals, 1);
+    if (art.medals && (medals != kMedals || art.controls.size() != (size_t)medals)) return false;
     if (!ReadInts(ini, "missions", "level", &art.level, 1)) art.level = -1;
     else {
         const int controls = (int)art.controls.size();
@@ -680,6 +688,7 @@ static bool MenuHdMapPoint(int& x, int& y)
     else if (panel && PanelAsking(panel)) {}
     else if (bar) {}
     else if (list) p = ListToOriginal(*art, list, y);
+    else if (art && art->medals) {}      // over a medal the game would open its own label; a click anywhere goes back
     else if (panel && art == g_menuArt) {
         // A dragged pin follows the mouse wherever it goes.
         int s = DraggedSlider(*art, panel);
@@ -1112,6 +1121,24 @@ static void DrawSaves(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t l
     });
 }
 
+// Those won, and the name of the mission of the one under the mouse.
+static void DrawMedals(const HdMenuArt& art, uint16_t* px, int pitch, POINT mouse)
+{
+    for (int i = 0; i < kMedals; i++)
+        if (At<uint8_t>(addr::G_Medals, i * addr::MD_Size + addr::MD_Won)) DrawHighlight(art, px, pitch, i);
+    const int over = HdControlAt(art, mouse.x, mouse.y);
+    const std::string name = over < 0 ? "" : PlainText(At<const char*>(addr::G_Medals, over * addr::MD_Size + addr::MD_Name));
+    if (name.empty()) return;
+    const RECT& medal = art.controls[over].to;
+    const int h = art.textSize * 3 / 2, edge = art.w / 24;     // the board's frame
+    const int w = (std::min)(TextEnd(art, name.c_str(), art.w, h) + art.textSize, art.w - edge * 2);
+    const int x = (std::max)(edge, (std::min)((int)(medal.left + medal.right - w) / 2, art.w - edge - w));
+    const RECT box = { x, medal.bottom - h, x + w, medal.bottom };
+    for (int y = (std::max)(0, (int)box.top); y < box.bottom; y++)
+        for (int bx = box.left; bx < box.right; bx++) px[(size_t)y * pitch + bx] = Blend565(px[(size_t)y * pitch + bx], 2, 4, 2, 210);
+    if (box.top >= 0) DrawMenuText(art, px, pitch, box, name.c_str());
+}
+
 static void DrawPopup(const HdMenuArt& screen, uint16_t* px, int pitch, uintptr_t popup, POINT mouse)
 {
     const HdMenuArt& box = *PopupArt(popup);
@@ -1195,7 +1222,7 @@ static void MenuHdComposite(void* canvas)
     const bool blocked = MenuBlocksGame() || popup || PanelAsking(panel);
     const int dragged = DraggedSlider(art, panel);
     int hot = blocked || dragged >= 0 ? -1 : HdControlAt(art, mouse.x, mouse.y);
-    if (hot >= 0 && !(controls && hot == ControlsTab())) DrawHighlight(art, px, pitch, hot);
+    if (hot >= 0 && !art.medals && !(controls && hot == ControlsTab())) DrawHighlight(art, px, pitch, hot);
     if (controls) ControlsDrawKeys(art, px, pitch, blocked ? POINT{ -1, -1 } : mouse);
     if (art.label.right) DrawModeLabel(art, px, pitch, At<int>(panel, addr::OP_Mode));
     if (art.result.right) {
@@ -1222,6 +1249,7 @@ static void MenuHdComposite(void* canvas)
     if (list && art.level >= 0) DrawMissions(art, px, pitch, panel, list, over);
     else if (list && art.saveDate) DrawSaves(art, px, pitch, list, *(uintptr_t*)panel == addr::VT_SavesPanel ? addr::VT_SaveItem : addr::VT_SaveGameItem);
     else if (list) DrawPlayers(art, px, pitch, list, over);
+    if (art.medals) DrawMedals(art, px, pitch, over);
     if (popup) DrawPopup(art, px, pitch, popup, MenuBlocksGame() ? POINT{ -1, -1 } : mouse);
     if (!fits) StretchPicture(px, art.w, art.h, screen, screenPitch, screenW, screenH);
     UnlockSurface(surf);
