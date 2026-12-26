@@ -187,7 +187,22 @@ int main(int argc, char** argv)
         CHECK(ListRow(lg, w, 0).right == 1814);
         CHECK(!LoadText((saves + "[saves]\ndate=1480\ntime=1240\n").c_str(), bad6));
         CHECK(!LoadText(saves.c_str(), bad7));                // a list without either
+        *(uintptr_t*)panel = addr::VT_SaveGamePanel;
+        CHECK(ListObject(panel) == w);
         *(uintptr_t*)w = 0;
+    }
+
+    // The same picture on a screen of another size: edges stay, flat areas keep their colour.
+    {
+        const uint16_t two[] = { 0xF800, 0x001F, 0xF800, 0x001F };
+        std::vector<uint16_t> out(7 * 5, 0x1234);
+        StretchPicture(two, 2, 2, out.data(), 7, 6, 5);
+        CHECK(out[0] == 0xF800 && out[5] == 0x001F && out[4 * 7] == 0xF800 && out[6] == 0x1234);
+        const std::vector<uint16_t> flat(16 * 9, 0xABCD);
+        StretchPicture(flat.data(), 16, 9, out.data(), 7, 7, 5);
+        CHECK(std::count(out.begin(), out.end(), 0xABCD) == 35);
+        const uintptr_t mission[] = { addr::VT_MenuInGame }, main[] = { addr::VT_MainMenu };
+        CHECK(IsMissionMenu((uintptr_t)mission) && !IsMissionMenu((uintptr_t)main) && !IsMissionMenu(0));
     }
 
     // A name takes letters while it fits; the first one replaces the old name, however long.

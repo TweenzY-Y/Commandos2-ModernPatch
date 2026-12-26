@@ -1,9 +1,11 @@
-// Redesigned main menu screens (Steam). While a screen with an art pack is shown,
-// the display runs at the pack's resolution and the finished artwork covers the
+// Redesigned menu screens (Steam). While a screen with an art pack is shown, the
+// display runs at the pack's resolution (in a mission: the picture is fitted to the
+// mission's resolution, see also PauseUpdate) and the finished artwork covers the
 // game's own 640x480 drawing. The game keeps laying out and handling its original
 // controls: the mouse is translated from the new controls to the old ones.
 //
 // Pack: <game>\Commandos2-ModernPatch\hd\{main,options,sound,game,controls,players,missions,load,confirm,notice}\
+//       and, of the menu opened in a mission, {ingame,ingame-options,ingame-game,save}\
 //   normal.bmp, hover.bmp   the whole screen, with no / every control highlighted
 //   thumb.bmp               slider pin: colour | coverage, normal over highlighted
 //   anim.bin                main menu: the frames of the two swaying palms
@@ -33,12 +35,15 @@ namespace addr {
     static uintptr_t VT_KeyItem      = 0xB18CFC;  // the only row of the list that takes a mission's key
     static uintptr_t VT_SavesPanel   = 0xB182CC;  // CPantallaMenuPartidas (Load Game), same +0x94
     static uintptr_t VT_SaveItem     = 0xB182A4;  // CObjeto_V_CLista_Partidas
+    static uintptr_t VT_SaveGamePanel = 0xB181B4; // CPantallaMenuSavePartidas, same +0x94
+    static uintptr_t VT_SaveGameItem = 0xB1818C;  // CObjeto_V_CLista_SavePartidas, like VT_SaveItem
+    static uintptr_t VT_InGamePanel  = 0xB194AC;  // CPantallaMenuInGame, same +0x94
     static uintptr_t G_Players       = 0xBCBAE4;  // the player who was chosen
     static uintptr_t CurrentPlayer   = 0x41A750;  // thiscall(*G_Players)
     static uintptr_t PlayerRank      = 0x4168A0;  // thiscall(player): at the difficulty chosen, 0 = none yet
     static uintptr_t RankName        = 0x5907F0;  // cdecl(rank)
     constexpr int PP_List = 0xd8, MS_List = 0xd0, MS_Key = 0xd4, MS_Level = 0xe8, PL_Name = 0x2c;
-    constexpr int LG_List = 0xcc;
+    constexpr int LG_List = 0xcc;           // also of Save Game
     // Of a slot: the saved game's name (or "unused slot"), time and date, whether it is used, its number.
     constexpr int SI_Name = 0xc, SI_Time = 0x10, SI_Date = 0x14, SI_Used = 0x18, SI_Slot = 0x1c;
     // Of a mission: its name (or the file's), and per difficulty the points and the state
@@ -74,6 +79,7 @@ struct HdAnimPart { int x, y, w, h; std::vector<size_t> frames; };
 struct HdMenuArt {
     const char* dir;
     uintptr_t* panelVt;
+    int owner;                      // +0x94 of the panel: 0 = main menu, 1 = menu of a mission, -1 = both
     bool tried = false, ready = false;
     int w = 0, h = 0;
     std::vector<uint16_t> normal, hover;
@@ -102,13 +108,16 @@ struct HdMenuArt {
     RECT message = {};              // the question, in the confirmation box
     int textSize = 0;
     char face[LF_FACESIZE] = {};
-    HdMenuArt(const char* d = "", uintptr_t* vt = nullptr) : dir(d), panelVt(vt) {}
+    HdMenuArt(const char* d = "", uintptr_t* vt = nullptr, int o = 0) : dir(d), panelVt(vt), owner(o) {}
 };
 static HdMenuArt g_menuArts[] = {
     { "main", &addr::VT_MainPanel }, { "options", &addr::VT_OptionsPanel },
-    { "sound", &addr::VT_SoundPanel }, { "game", &addr::VT_GamePanel },
+    { "sound", &addr::VT_SoundPanel, -1 }, { "game", &addr::VT_GamePanel },
     { "controls", &addr::VT_ControlsPanel }, { "players", &addr::VT_PlayersPanel },
-    { "missions", &addr::VT_MissionsPanel }, { "load", &addr::VT_SavesPanel },
+    { "missions", &addr::VT_MissionsPanel }, { "load", &addr::VT_SavesPanel, -1 },
+    { "ingame", &addr::VT_InGamePanel, 1 },
+    { "ingame-options", &addr::VT_OptionsPanel, 1 }, { "ingame-game", &addr::VT_GamePanel, 1 },
+    { "save", &addr::VT_SaveGamePanel, 1 },
 };
 // Drawn over any of them; black pixels are transparent.
 static HdMenuArt g_confirmArt = { "confirm" }, g_noticeArt = { "notice" };
@@ -497,29 +506,34 @@ static POINT PopupToOriginal(const HdMenuArt& screen, uintptr_t popup, int x, in
     return { r[0] + r[2] / 2, r[1] + r[3] / 2 };
 }
 
-// The panel opened from the main menu and its art (null when the screen, or a message
-// box over it, has not been redesigned).
-static uintptr_t CurrentMenuPanel(uintptr_t* mainMenu, HdMenuArt** art)
+// The menu opened in a mission: laid out as on a 640x480 screen like the main menu,
+// but the display stays in the mission's resolution.
+static bool IsMissionMenu(uintptr_t screen) { return screen && *(uintptr_t*)screen == addr::VT_MenuInGame; }
+
+// The panel of the main menu, or of the menu of a mission, and its art (null when the
+// screen, or a message box over it, has not been redesigned). `screen`: that menu, or null.
+static uintptr_t CurrentMenuPanel(uintptr_t* screen, HdMenuArt** art)
 {
     *art = nullptr;
     uintptr_t j = *(uintptr_t*)addr::G_Juego;
     uintptr_t scr = j ? CurrentScreen(j) : 0;
-    *mainMenu = scr && *(uintptr_t*)scr == addr::VT_MainMenu ? scr : 0;
-    if (!*mainMenu) return 0;
+    const bool mission = IsMissionMenu(scr);
+    *screen = scr && (mission || *(uintptr_t*)scr == addr::VT_MainMenu) ? scr : 0;
+    if (!*screen || (mission && !g_pauseScaleActive)) return 0;
     uintptr_t panel = At<uintptr_t>(scr, addr::MM_Panel), popup = panel ? CurrentPopup(scr, panel) : 0;
     if (!panel || (popup && !PopupRedesigned(popup))) return 0;
+    const bool main = *(uintptr_t*)panel == addr::VT_MainPanel;
+    const int owner = main ? 0 : At<int>(panel, addr::OP_Owner);
+    if (owner != (int)mission || (main && At<uint8_t>(panel, addr::MP_OtherLayout))) return 0;
     for (HdMenuArt& a : g_menuArts)
-        if (*(uintptr_t*)panel == *a.panelVt) *art = &a;
-    if (!*art) return 0;
-    const bool handled = (*art)->panelVt == &addr::VT_MainPanel ? !At<uint8_t>(panel, addr::MP_OtherLayout)
-                                                                : At<int>(panel, addr::OP_Owner) == 0;
-    return handled ? panel : 0;
+        if (*(uintptr_t*)panel == *a.panelVt && (a.owner < 0 || a.owner == owner)) *art = &a;
+    return *art ? panel : 0;
 }
 
 static uintptr_t ListObject(uintptr_t panel)
 {
     const uintptr_t vt = *(uintptr_t*)panel;
-    uintptr_t l = At<uintptr_t>(panel, vt == addr::VT_MissionsPanel ? addr::MS_List : vt == addr::VT_SavesPanel ? addr::LG_List : addr::PP_List);
+    uintptr_t l = At<uintptr_t>(panel, vt == addr::VT_MissionsPanel ? addr::MS_List : vt == addr::VT_SavesPanel || vt == addr::VT_SaveGamePanel ? addr::LG_List : addr::PP_List);
     return l && *(uintptr_t*)l == addr::VT_List && At<int>(l, addr::LS_Rows) > 0 && At<int>(l, addr::LS_RowHeight) > 0 ? l : 0;
 }
 
@@ -597,6 +611,17 @@ static POINT ScalePoint(POINT p, int fromW, int fromH, int toW, int toH)
     return { (LONG)((p.x + 0.5) * toW / fromW), (LONG)((p.y + 0.5) * toH / fromH) };
 }
 
+// From the display to the picture, which in a mission may have another size.
+static POINT PointInArt(const HdMenuArt& art, uintptr_t screen, POINT p)
+{
+    void* video = *(void**)addr::G_Video;
+    if (!video || !IsMissionMenu(screen)) return p;
+    VideoMode mode = {};
+    ((PFN_VideoMode)addr::GetScreenSize)(video, nullptr, &mode);
+    if (mode.w < 1 || mode.h < 1 || (mode.w == art.w && mode.h == art.h)) return p;
+    return ScalePoint(p, mode.w, mode.h, art.w, art.h);
+}
+
 static void MenuHdSetMode(int w, int h)
 {
     void* video = *(void**)addr::G_Video;
@@ -628,12 +653,12 @@ static void MenuHdUpdate()
     if (active) {
         g_menuArt = art;
         if (IsControlsArt(*art)) ControlsOpen();
-        MenuHdSetMode(art->w, art->h);
+        if (!IsMissionMenu(mainMenu)) MenuHdSetMode(art->w, art->h);
     }
     // Any other screen of the main menu is 640x480. Leaving the main menu altogether,
     // the next screen has already set its own resolution.
-    else if (g_menuHdActive && mainMenu) MenuHdSetMode(640, 480);
-    if (g_introPanel && mainMenu && At<uintptr_t>(mainMenu, addr::MM_Panel) != g_introPanel) {
+    else if (g_menuHdActive && mainMenu && !IsMissionMenu(mainMenu)) MenuHdSetMode(640, 480);
+    if (g_introPanel && mainMenu && !IsMissionMenu(mainMenu) && At<uintptr_t>(mainMenu, addr::MM_Panel) != g_introPanel) {
         if (!active) MenuHdSetMode(640, 480);
         g_introPanel = 0;
     }
@@ -646,6 +671,7 @@ static bool MenuHdMapPoint(int& x, int& y)
     uintptr_t mainMenu;
     HdMenuArt* art;
     uintptr_t panel = CurrentMenuPanel(&mainMenu, &art);
+    if (panel) { const POINT at = PointInArt(*art, mainMenu, POINT{ x, y }); x = at.x; y = at.y; }
     POINT p = kNoControl;
     const uintptr_t popup = panel ? CurrentPopup(mainMenu, panel) : 0;
     const uintptr_t list = panel && art == g_menuArt && PtInRect(&art->list, POINT{ x, y }) ? ListObject(panel) : 0;
@@ -728,6 +754,10 @@ static bool MenuHdHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
         uintptr_t mainMenu;
         HdMenuArt* art;
         const uintptr_t panel = CurrentMenuPanel(&mainMenu, &art);
+        if (panel && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEWHEEL) {
+            const POINT at = PointInArt(*art, mainMenu, POINT{ (short)LOWORD(lp), (short)HIWORD(lp) });
+            lp = MAKELPARAM(at.x, at.y);
+        }
         if (panel) PopupMouseButton(*art, CurrentPopup(mainMenu, panel), msg, lp);
     }
     if (!g_menuHdActive || !(IsControlsArt(*g_menuArt) || g_menuArt->enemyView.right || g_menuArt->list.right)) { g_enemyViewDragged = false; return false; }
@@ -1052,15 +1082,23 @@ static void DrawMissions(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_
     DrawInsignia(art, px, pitch, rank, HasResults(panel, list) && HdControlAt(art, mouse.x, mouse.y) == art.rank);
 }
 
-static void DrawSaves(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t list)
+// Load Game and Save Game; there the name being typed comes from its editor.
+static void DrawSaves(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t list, uintptr_t itemVt)
 {
-    DrawRows(art, px, pitch, list, addr::VT_SaveItem, [&](uintptr_t item, RECT r, bool selected) {
+    const uintptr_t editing = At<uintptr_t>(list, addr::LS_Editing);
+    DrawRows(art, px, pitch, list, itemVt, [&](uintptr_t item, RECT r, bool selected) {
         const bool used = At<uint8_t>(item, addr::SI_Used) != 0;
         const TextInk ink = selected ? InkDark : used ? InkQuiet : InkFaint;
-        const std::string name = PlainText(At<const char*>(item, addr::SI_Name));
+        const uintptr_t editor = item == editing ? At<uintptr_t>(item, addr::PI_Editor) : 0;
+        const std::string name = editor ? Capitals(At<const char*>(editor, addr::ED_Text)) : PlainText(At<const char*>(item, addr::SI_Name));
         const RECT row = r;
-        if (used) {
-            r.right = art.saveDate - art.textSize / 2;
+        r.right = art.saveDate - art.textSize / 2;
+        if (editor) {
+            DrawMenuText(art, px, pitch, r, name.c_str(), TextLeft, ink);
+            LimitName(art, editor, name, r.right - r.left, r.bottom - r.top);
+            DrawTextCursor(art, px, pitch, r, editor, name, selected);
+        }
+        else if (used) {
             DrawMenuText(art, px, pitch, r, name.c_str(), TextLeft, ink, FitText(art, name.c_str(), r.right - r.left, r.bottom - r.top));
             r.left = art.saveDate; r.right = art.saveTime;
             DrawMenuText(art, px, pitch, r, PlainText(At<const char*>(item, addr::SI_Date)).c_str(), TextLeft, ink);
@@ -1092,6 +1130,32 @@ static void DrawPopup(const HdMenuArt& screen, uint16_t* px, int pitch, uintptr_
     DrawMenuText(box, px, pitch, box.message, Capitals(PopupQuestion(popup)).c_str(), TextLines);
 }
 
+// `from` over all of `to`, when a mission has another resolution.
+static void StretchPicture(const uint16_t* from, int fw, int fh, uint16_t* to, int pitch, int w, int h)
+{
+    auto mix = [](uint32_t a, uint32_t b, uint32_t k) { return ((a * (32 - k) + b * k) >> 5) & 0x07E0F81F; };
+    auto wide = [](uint32_t c) { return (c | c << 16) & 0x07E0F81F; };
+    auto place = [](int i, int n, int size, int* first) {     // in 1/32 of a pixel
+        const int at = (std::max)(0, (std::min)((int)(((long long)i * 2 + 1) * size * 16 / n) - 16, (size - 1) * 32));
+        *first = (std::min)(at / 32, size - 2);
+        return (uint32_t)(at - *first * 32);
+    };
+    std::vector<int> column(w);
+    std::vector<uint32_t> part(w);
+    for (int x = 0; x < w; x++) part[x] = place(x, w, fw, &column[x]);
+    for (int y = 0; y < h; y++) {
+        int top;
+        const uint32_t down = place(y, h, fh, &top);
+        const uint16_t* a = from + (size_t)top * fw, *b = a + fw;
+        uint16_t* out = to + (size_t)y * pitch;
+        for (int x = 0; x < w; x++) {
+            const int c = column[x];
+            const uint32_t p = mix(mix(wide(a[c]), wide(a[c + 1]), part[x]), mix(wide(b[c]), wide(b[c + 1]), part[x]), down);
+            out[x] = (uint16_t)(p | p >> 16);
+        }
+    }
+}
+
 // Covers what the game drew in the 640x480 corner with the finished screen.
 static void MenuHdComposite(void* canvas)
 {
@@ -1101,13 +1165,20 @@ static void MenuHdComposite(void* canvas)
     uintptr_t panel = CurrentMenuPanel(&mainMenu, &current);
     if (!panel || current != g_menuArt) return;
     const HdMenuArt& art = *current;
-    if (!surf || At<int>(surf, 0x10) != art.w || At<int>(surf, 0x14) != art.h) return;
+    const int screenW = surf ? At<int>(surf, 0x10) : 0, screenH = surf ? At<int>(surf, 0x14) : 0;
+    const bool fits = screenW == art.w && screenH == art.h;
+    if (!surf || (!fits && !IsMissionMenu(mainMenu))) return;
     // The game's own cursor position may be the translated one: ask Windows.
     POINT mouse = { -1, -1 };
     if ((*(BOOL(WINAPI**)(POINT*))addr::IAT_GetCursorPos)(&mouse) && g_gameWnd) ScreenToClient(g_gameWnd, &mouse);
-    int pitch;
-    uint16_t* px = LockSurface(surf, &pitch);
-    if (!px) return;
+    mouse = PointInArt(art, mainMenu, mouse);
+    static std::vector<uint16_t> picture;
+    int pitch, screenPitch;
+    uint16_t* const screen = LockSurface(surf, &screenPitch);
+    if (!screen) return;
+    uint16_t* px = screen;
+    pitch = screenPitch;
+    if (!fits) { picture.resize((size_t)art.w * art.h); px = picture.data(); pitch = art.w; }
     for (int y = 0; y < art.h; y++) memcpy(px + (size_t)y * pitch, &art.normal[(size_t)y * art.w], art.w * 2);
     const uintptr_t anim = art.animParts.empty() ? 0 : At<uintptr_t>(mainMenu, addr::MM_Anim);
     if (anim && At<uint8_t>(anim, 0) && At<uint32_t>(anim, addr::AN_PartCount) == art.animParts.size()) {
@@ -1149,9 +1220,10 @@ static void MenuHdComposite(void* canvas)
     const uintptr_t list = art.list.right ? ListObject(panel) : 0;
     const POINT over = blocked ? POINT{ -1, -1 } : mouse;
     if (list && art.level >= 0) DrawMissions(art, px, pitch, panel, list, over);
-    else if (list && art.saveDate) DrawSaves(art, px, pitch, list);
+    else if (list && art.saveDate) DrawSaves(art, px, pitch, list, *(uintptr_t*)panel == addr::VT_SavesPanel ? addr::VT_SaveItem : addr::VT_SaveGameItem);
     else if (list) DrawPlayers(art, px, pitch, list, over);
     if (popup) DrawPopup(art, px, pitch, popup, MenuBlocksGame() ? POINT{ -1, -1 } : mouse);
+    if (!fits) StretchPicture(px, art.w, art.h, screen, screenPitch, screenW, screenH);
     UnlockSurface(surf);
     if (!MenuBlocksGame()) DrawRealCursor(canvas);
 }

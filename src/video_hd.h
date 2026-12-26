@@ -50,7 +50,7 @@ static int __fastcall Hook_IntroVideoOpen(void* player, void* edx, void* video, 
     uintptr_t mainMenu;
     HdMenuArt* art;
     CurrentMenuPanel(&mainMenu, &art);
-    if (mainMenu && HdVideoPath(g_dir, path, hd)) {
+    if (mainMenu && !IsMissionMenu(mainMenu) && HdVideoPath(g_dir, path, hd)) {
         g_introPanel = At<uintptr_t>(mainMenu, addr::MM_Panel);
         MenuHdSetMode(1920, 1080);
         path = hd;

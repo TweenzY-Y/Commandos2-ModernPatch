@@ -1862,7 +1862,7 @@ static LRESULT CALLBACK PauseWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     if (MenuHandleMessage(msg, wp, lp)) return 0;   // settings menu
     if (MenuHdHandleMessage(msg, wp, lp)) return 0;     // redesigned menu screens
     EnemyViewMouse(msg, wp, lp);
-    if (g_pauseScaleActive && g_pauseDW > 0 && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEWHEEL) {
+    if (g_pauseScaleActive && !g_menuHdActive && g_pauseDW > 0 && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEWHEEL) {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
         x = (int)((x - g_pauseDX) / g_pauseSX);
         y = (int)((y - g_pauseDY) / g_pauseSY);
@@ -2251,11 +2251,11 @@ static bool UiMapPoint(int& x, int& y);
 static BOOL WINAPI Hook_GetCursorPos(POINT* p)
 {
     BOOL r = (*(BOOL(WINAPI**)(POINT*))addr::IAT_GetCursorPos)(p);
-    if (r && p && !g_pauseScaleActive) {
+    if (r && p && (!g_pauseScaleActive || g_menuHdActive)) {
         int x = p->x, y = p->y;
         if (MenuHdMapPoint(x, y) || UiMapPoint(x, y)) { p->x = x; p->y = y; }
     }
-    if (r && p && g_pauseScaleActive && g_pauseDW > 0) {
+    if (r && p && g_pauseScaleActive && !g_menuHdActive && g_pauseDW > 0) {
         int x = (int)((p->x - g_pauseDX) / g_pauseSX);
         int y = (int)((p->y - g_pauseDY) / g_pauseSY);
         p->x = x < 0 ? 0 : (x > 639 ? 639 : x);
