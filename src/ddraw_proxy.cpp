@@ -3202,6 +3202,59 @@ static void PatchLetterScroll()
 }
 
 // ---------------------------------------------------------------------------
+// Key shown on the action buttons. The game cuts the name of the key to one letter,
+// so ALT+Y would be shown as "A". Show the whole combination and widen the black
+// box behind it, which is part of the button's picture (one letter wide).
+// ---------------------------------------------------------------------------
+typedef void (__fastcall* PFN_KeyText)(void* map, void* edx, int action, char* out, int size, int brackets);
+typedef void (__fastcall* PFN_DrawText)(void* canvas, void* edx, void* font, int x, int y, uint32_t color, const char* text, int a6);
+typedef uint16_t (__fastcall* PFN_FontGlyph)(void* font, void* edx, uint32_t ch);
+typedef int (__fastcall* PFN_FontAdvance)(void* font, void* edx, uint32_t glyph);
+static const uintptr_t kKeyText = 0x79b600, kDrawText = 0x7d6aa0;
+static char g_buttonKey[24];   // "ALT+Y", or empty for a single key
+
+static void __fastcall Hook_ButtonKeyText(void* map, void* edx, int action, char* out, int size, int brackets)
+{
+    ((PFN_KeyText)kKeyText)(map, edx, action, out, size, brackets);
+    g_buttonKey[0] = 0;
+    const uintptr_t m = (uintptr_t)map;
+    if (At<int>(m, 0x3898 + action * 12) < 1) return;
+    const GameKeyCombo& combo = At<GameKeyCombo*>(m, 0x389c + action * 12)[0];
+    if (combo.count != 2) return;
+    const GameKey* keys = (const GameKey*)(m + 4);
+    const char* first = keys[combo.keys[0]].name;
+    _snprintf_s(g_buttonKey, _TRUNCATE, "%s+%s", strcmp(first, "CONTROL") ? first : "CTRL", keys[combo.keys[1]].name);
+}
+
+static void __fastcall Hook_ButtonKeyDraw(void* canvas, void* edx, void* font, int x, int y, uint32_t color, const char* text, int a6)
+{
+    if (g_buttonKey[0]) {
+        text = g_buttonKey;
+        int width = 0;
+        for (const char* c = text; *c; c++)
+            width += ((PFN_FontAdvance)0x7d6fc0)(font, nullptr, ((PFN_FontGlyph)0x7d6f90)(font, nullptr, (uint8_t)*c));
+        const uintptr_t surf = *(uintptr_t*)canvas;
+        const RECT box = { x - 3, y - 7, x + width + 1, y + 3 };
+        int pitch;
+        if (box.left >= 0 && box.top >= 0 && box.right <= At<int>(surf, 0x10) && box.bottom <= At<int>(surf, 0x14))
+            if (uint16_t* px = LockSurface(surf, &pitch)) {
+                for (int row = box.top; row < box.bottom; row++)
+                    for (int col = box.left; col < box.right; col++)
+                        px[(size_t)row * pitch + col] = row == box.top || col == box.left ? 0x6B4D : 0;
+                UnlockSurface(surf);
+            }
+    }
+    ((PFN_DrawText)kDrawText)(canvas, edx, font, x, y, color, text, a6);
+}
+
+static void PatchButtonKeys()
+{
+    const bool ok = PatchBranch(0x939db9, kKeyText, (void*)&Hook_ButtonKeyText) &&
+                    PatchBranch(0x939e52, kDrawText, (void*)&Hook_ButtonKeyDraw);
+    Log("key combinations on buttons: %s\n", ok ? "ok" : "failed");
+}
+
+// ---------------------------------------------------------------------------
 // Interface scaling (UIScale). The mission's windows are a flat list under the
 // root window (V_CVentana, vtable 0xAF2E94, draw = vtbl[2] drawing the children):
 // the world viewer covering the screen, plus small interface windows at native
@@ -4504,6 +4557,7 @@ static void Init()
     PatchEffectRowOverread();      // game bug fix
     if (!g_gog) PatchKeyListOverflow();   // game bug fix
     if (!g_gog) PatchLetterScroll();
+    if (!g_gog) PatchButtonKeys();
     if (!g_gog) {
         char ini[MAX_PATH];
         sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);
