@@ -3,7 +3,7 @@
 // game's own 640x480 drawing. The game keeps laying out and handling its original
 // controls: the mouse is translated from the new controls to the old ones.
 //
-// Pack: <game>\Commandos2-ModernPatch\hd\{main,options,sound,game,controls,players,missions,confirm,notice}\
+// Pack: <game>\Commandos2-ModernPatch\hd\{main,options,sound,game,controls,players,missions,load,confirm,notice}\
 //   normal.bmp, hover.bmp   the whole screen, with no / every control highlighted
 //   thumb.bmp               slider pin: colour | coverage, normal over highlighted
 //   anim.bin                main menu: the frames of the two swaying palms
@@ -31,11 +31,16 @@ namespace addr {
     static uintptr_t VT_MissionsPanel = 0xB18D4C; // CPantallaMenuMisiones, same +0x94
     static uintptr_t VT_MissionItem  = 0xB18D24;
     static uintptr_t VT_KeyItem      = 0xB18CFC;  // the only row of the list that takes a mission's key
+    static uintptr_t VT_SavesPanel   = 0xB182CC;  // CPantallaMenuPartidas (Load Game), same +0x94
+    static uintptr_t VT_SaveItem     = 0xB182A4;  // CObjeto_V_CLista_Partidas
     static uintptr_t G_Players       = 0xBCBAE4;  // the player who was chosen
     static uintptr_t CurrentPlayer   = 0x41A750;  // thiscall(*G_Players)
     static uintptr_t PlayerRank      = 0x4168A0;  // thiscall(player): at the difficulty chosen, 0 = none yet
     static uintptr_t RankName        = 0x5907F0;  // cdecl(rank)
     constexpr int PP_List = 0xd8, MS_List = 0xd0, MS_Key = 0xd4, MS_Level = 0xe8, PL_Name = 0x2c;
+    constexpr int LG_List = 0xcc;
+    // Of a slot: the saved game's name (or "unused slot"), time and date, whether it is used, its number.
+    constexpr int SI_Name = 0xc, SI_Time = 0x10, SI_Date = 0x14, SI_Used = 0x18, SI_Slot = 0x1c;
     // Of a mission: its name (or the file's), and per difficulty the points and the state
     // (0 = locked, 1 = open, 2 = only its preview).
     constexpr int MI_Name = 0xc, MI_File = 0x10, MI_Points = 0x18, MI_State = 0x24;
@@ -93,6 +98,7 @@ struct HdMenuArt {
     RECT playerName = {}, rankName = {}, insignia = {}, key = {};
     std::vector<uint8_t> ranks;     // the insignias, plain and lit
     int ranksPitch = 0;
+    int saveDate = 0, saveTime = 0; // saved games: left edges of these columns
     RECT message = {};              // the question, in the confirmation box
     int textSize = 0;
     char face[LF_FACESIZE] = {};
@@ -102,7 +108,7 @@ static HdMenuArt g_menuArts[] = {
     { "main", &addr::VT_MainPanel }, { "options", &addr::VT_OptionsPanel },
     { "sound", &addr::VT_SoundPanel }, { "game", &addr::VT_GamePanel },
     { "controls", &addr::VT_ControlsPanel }, { "players", &addr::VT_PlayersPanel },
-    { "missions", &addr::VT_MissionsPanel },
+    { "missions", &addr::VT_MissionsPanel }, { "load", &addr::VT_SavesPanel },
 };
 // Drawn over any of them; black pixels are transparent.
 static HdMenuArt g_confirmArt = { "confirm" }, g_noticeArt = { "notice" };
@@ -232,7 +238,12 @@ static bool LoadMenuLayout(const char* ini, HdMenuArt& art)
         if (!ReadInts(ini, "list", "row", size, 2) || size[0] < 1 || size[1] < 1 ||
             size[0] > art.list.right - art.list.left || size[1] > art.list.bottom - art.list.top) return false;
         art.rowW = size[0]; art.rowH = size[1];
-        if (!ReadRect(ini, "scroll", "rect", &art.scroll) || !inside(art.scroll) || art.scroll.right != art.list.right ||
+        // The saved games always fit: no scroll bar.
+        if (ReadInts(ini, "saves", "date", &art.saveDate, 1)) {
+            if (!ReadInts(ini, "saves", "time", &art.saveTime, 1) || art.saveDate <= art.listName ||
+                art.saveTime <= art.saveDate || art.saveTime >= art.listNumber) return false;
+        }
+        else if (!ReadRect(ini, "scroll", "rect", &art.scroll) || !inside(art.scroll) || art.scroll.right != art.list.right ||
             art.scroll.top != art.list.top || art.scroll.bottom != art.list.bottom ||
             art.scroll.left - art.listName < art.list.right - art.scroll.left ||
             art.scroll.bottom - art.scroll.top < 4 * (art.scroll.right - art.scroll.left)) return false;
@@ -273,7 +284,7 @@ static bool LoadMenuLayout(const char* ini, HdMenuArt& art)
             if (!ReadRect(ini, "missions", place.key, place.to) || !inside(*place.to)) return false;
     }
     const bool thumb = ReadInts(ini, "thumb", "size", size, 2);
-    if (!thumb && (!art.sliders.empty() || art.enemyView.right || art.list.right)) return false;
+    if (!thumb && (!art.sliders.empty() || art.enemyView.right || art.scroll.right)) return false;
     if (thumb) {
         int center[2];
         if (!ReadInts(ini, "thumb", "center", center, 2)) return false;
@@ -388,6 +399,8 @@ static bool MenuArtReady(HdMenuArt& art)
     if (art.list.right) {
         sprintf_s(path, "%s\\row.bmp", dir);
         if (!LoadMenuBitmap(path, art.rowW, art.rowH, art.row)) return false;
+    }
+    if (art.scroll.right) {
         sprintf_s(path, "%s\\bar.bmp", dir);
         if (!ReadBitmap24(path, (art.scroll.right - art.scroll.left) * 2, (art.scroll.bottom - art.scroll.top) * 2, art.bar, &art.barPitch)) return false;
     }
@@ -505,7 +518,8 @@ static uintptr_t CurrentMenuPanel(uintptr_t* mainMenu, HdMenuArt** art)
 
 static uintptr_t ListObject(uintptr_t panel)
 {
-    uintptr_t l = At<uintptr_t>(panel, *(uintptr_t*)panel == addr::VT_MissionsPanel ? addr::MS_List : addr::PP_List);
+    const uintptr_t vt = *(uintptr_t*)panel;
+    uintptr_t l = At<uintptr_t>(panel, vt == addr::VT_MissionsPanel ? addr::MS_List : vt == addr::VT_SavesPanel ? addr::LG_List : addr::PP_List);
     return l && *(uintptr_t*)l == addr::VT_List && At<int>(l, addr::LS_Rows) > 0 && At<int>(l, addr::LS_RowHeight) > 0 ? l : 0;
 }
 
@@ -783,7 +797,7 @@ static inline uint16_t Blend565(uint16_t under, int r, int g, int b, int a)
     return (uint16_t)((cr + (r - cr) * a / 255) << 11 | (cg + (g - cg) * a / 255) << 5 | (cb + (b - cb) * a / 255));
 }
 
-enum TextInk { InkNormal, InkQuiet, InkDark };      // Quiet: not selected; Dark: on the light strip
+enum TextInk { InkNormal, InkQuiet, InkDark, InkFaint };    // Quiet: not selected; Dark: on the light strip; Faint: nothing there
 
 // With a small shadow, unless it is dark.
 static void DrawMenuText(const HdMenuArt& art, uint16_t* px, int pitch, const RECT& r, const char* text,
@@ -792,7 +806,7 @@ static void DrawMenuText(const HdMenuArt& art, uint16_t* px, int pitch, const RE
     const int w = r.right - r.left, h = r.bottom - r.top;
     if (w <= 0 || h <= 0 || !text || !*text) return;
     const std::vector<uint8_t>& mask = TextMask(art, text, w, h, place, textSize);
-    static const int inks[][3] = { { 28, 56, 25 }, { 24, 47, 19 }, { 3, 5, 1 } };
+    static const int inks[][3] = { { 28, 56, 25 }, { 24, 47, 19 }, { 3, 5, 1 }, { 14, 28, 11 } };
     const int* c = inks[ink];
     for (int shadow = ink != InkDark; shadow >= 0; shadow--) {
         const int o = shadow * 2;
@@ -921,7 +935,7 @@ static void DrawRows(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t li
         if (i < first || !item || *(uintptr_t*)item != itemVt) continue;
         const RECT r = ListRow(art, list, i - first);
         if (i == selected) {
-            const int top = (r.top + r.bottom - art.rowH) / 2, w = (std::min)(art.rowW, (int)(art.scroll.left - art.list.left));
+            const int top = (r.top + r.bottom - art.rowH) / 2, w = art.scroll.right ? (std::min)(art.rowW, (int)(art.scroll.left - art.list.left)) : art.rowW;
             for (int y = (std::max)(0, -top); y < art.rowH && top + y < art.h; y++)
                 memcpy(px + (size_t)(top + y) * pitch + art.list.left, &art.row[(size_t)y * art.rowW], w * 2);
         }
@@ -1038,6 +1052,28 @@ static void DrawMissions(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_
     DrawInsignia(art, px, pitch, rank, HasResults(panel, list) && HdControlAt(art, mouse.x, mouse.y) == art.rank);
 }
 
+static void DrawSaves(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t list)
+{
+    DrawRows(art, px, pitch, list, addr::VT_SaveItem, [&](uintptr_t item, RECT r, bool selected) {
+        const bool used = At<uint8_t>(item, addr::SI_Used) != 0;
+        const TextInk ink = selected ? InkDark : used ? InkQuiet : InkFaint;
+        const std::string name = PlainText(At<const char*>(item, addr::SI_Name));
+        const RECT row = r;
+        if (used) {
+            r.right = art.saveDate - art.textSize / 2;
+            DrawMenuText(art, px, pitch, r, name.c_str(), TextLeft, ink, FitText(art, name.c_str(), r.right - r.left, r.bottom - r.top));
+            r.left = art.saveDate; r.right = art.saveTime;
+            DrawMenuText(art, px, pitch, r, PlainText(At<const char*>(item, addr::SI_Date)).c_str(), TextLeft, ink);
+            r.left = art.saveTime; r.right = row.right;
+            DrawMenuText(art, px, pitch, r, PlainText(At<const char*>(item, addr::SI_Time)).c_str(), TextLeft, ink);
+            char slot[16];
+            sprintf_s(slot, "[%2d]", At<int>(item, addr::SI_Slot));
+            DrawMenuText(art, px, pitch, r, slot, TextRight, ink);
+        }
+        else DrawMenuText(art, px, pitch, r, name.c_str(), TextLeft, ink);
+    });
+}
+
 static void DrawPopup(const HdMenuArt& screen, uint16_t* px, int pitch, uintptr_t popup, POINT mouse)
 {
     const HdMenuArt& box = *PopupArt(popup);
@@ -1113,6 +1149,7 @@ static void MenuHdComposite(void* canvas)
     const uintptr_t list = art.list.right ? ListObject(panel) : 0;
     const POINT over = blocked ? POINT{ -1, -1 } : mouse;
     if (list && art.level >= 0) DrawMissions(art, px, pitch, panel, list, over);
+    else if (list && art.saveDate) DrawSaves(art, px, pitch, list);
     else if (list) DrawPlayers(art, px, pitch, list, over);
     if (popup) DrawPopup(art, px, pitch, popup, MenuBlocksGame() ? POINT{ -1, -1 } : mouse);
     UnlockSurface(surf);

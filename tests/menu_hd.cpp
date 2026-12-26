@@ -174,6 +174,19 @@ int main(int argc, char** argv)
         const std::string longName = "THE GREEN BERET OF SAINT NAZAIRE";
         const int size = FitText(ms, longName.c_str(), 500, 48);
         CHECK(FitText(ms, "SHORT", 500, 48) == 40 && size < 40 && TextEnd(ms, longName.c_str(), 540, 48, size) <= 500);
+
+        // Saved games: no scroll bar nor pin, and the columns in order.
+        *(uintptr_t*)panel = addr::VT_SavesPanel;
+        At<uintptr_t>(panel, addr::LG_List) = w;
+        At<uintptr_t>(panel, addr::PP_List) = 0;
+        CHECK(ListObject(panel) == w);
+        const std::string saves = "[screen]\nsize=1920,1080\n[text]\nsize=40\n[list]\nrect=76,232,1844,752\nname=110\nnumber=1814\nrow=1768,46\n"
+                                  "[control0]\nto=754,975,1166,1080\nfrom=312,455\n";
+        HdMenuArt lg, bad6, bad7;
+        CHECK(LoadText((saves + "[saves]\ndate=1240\ntime=1480\n").c_str(), lg) && lg.saveTime == 1480 && !ScrollUsable(lg, w));
+        CHECK(ListRow(lg, w, 0).right == 1814);
+        CHECK(!LoadText((saves + "[saves]\ndate=1480\ntime=1240\n").c_str(), bad6));
+        CHECK(!LoadText(saves.c_str(), bad7));                // a list without either
         *(uintptr_t*)w = 0;
     }
 
