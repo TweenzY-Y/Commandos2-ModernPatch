@@ -4507,6 +4507,7 @@ static void UseGogAddresses()
     Game_ObjProject = (PFN_Project)ObjProject;
 }
 
+#include "key_presets.h"
 #include "settings_menu.h"
 
 static void Init()
@@ -4558,6 +4559,7 @@ static void Init()
     if (!g_gog) PatchKeyListOverflow();   // game bug fix
     if (!g_gog) PatchLetterScroll();
     if (!g_gog) PatchButtonKeys();
+    if (!g_gog) PatchKeysScreen();
     if (!g_gog) {
         char ini[MAX_PATH];
         sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);

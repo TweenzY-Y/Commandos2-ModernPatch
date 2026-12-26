@@ -343,6 +343,27 @@ from `GONZOANDJON` (original, Legacy) to `PYROFOREVER`. The patch replaces the m
 to accept both in any letter case, and with `Cheats=1` sets the flag before every input
 event.
 
+## Letter keys for the camera, key presets
+
+Steam version. The key mapping `MAPEADOINPUT.MSB` is read from the player's OUTPUT folder,
+or from `DATA\INTERFAZ` when there is none; lines are `( ACTION ( KEY KEY ) )` and an action
+can have several. The mapping object holds the keys from `+4` (0x68 bytes each) and for
+every action a count and a list of combinations at `+0x3898`/`+0x389C` (12 bytes per
+action). `0x793760` (`[0xBCBAD4]`) loads the file again.
+
+- **Scrolling:** `0x79b340` tells whether an action's key is held, but only 32 keys are
+  tracked and no letter is one of them, so a letter mapped to `SCROLL_UP` never scrolls. The
+  patch answers for letters (alone or with ALT) at the calls for `SCROLL_x` (`0x439c2c`..),
+  `CAMARA_LEFT/RIGHT` (`0x439cdb`, `0x439d1f`) and `VEHICULO_x` (`0x89bacc`.., `0x8cb2c6`..).
+- **Buttons:** the action buttons cut the key's name to one letter (`0x939db9`, drawn at
+  `0x939e52`); the patch draws the whole combination and widens the box behind it.
+- **Presets:** made from the game's own mapping (`0x8e7d70`, reads a game file as text) and
+  written to OUTPUT. A mapping that is no preset is first saved as `MAPEADOINPUT-OWN.MSB`.
+- **Configure Controls:** the panel loads with `0x7c08f0` (argument 1 = Reset) and writes
+  with `0x7c0820`, always the default mapping with single letters. For a mapping with more
+  than that, the patch writes once when it opens, and on closing carries only the
+  differences into the real mapping.
+
 ## Settings menu (Ctrl+Shift+F10)
 
 The hotkey is polled in the update hook. While the menu is open the game's logic update

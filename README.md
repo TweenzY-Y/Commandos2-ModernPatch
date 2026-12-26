@@ -119,6 +119,8 @@ and the `Commandos2-ModernPatch` folder.
 | `MaxFps` | 0 | Frame rate cap, 0 = monitor refresh rate |
 | `Debug` | 0 | 1 = statistics in `Commandos2-ModernPatch.log` |
 
+The key presets (WASD, ESDF) are only in the settings menu.
+
 All options can also be changed in game in the settings menu (**Ctrl+Shift+F10**).
 
 cnc-ddraw's own settings are in `Commandos2-ModernPatch\cnc-ddraw\ddraw.ini` (section
@@ -131,6 +133,20 @@ is why the old cheats seem not to work. The patch accepts both, in any letter ca
 during a mission (single player), or set `Cheats=1` to skip the password. Cheat keys include
 **Ctrl+I**, **Ctrl+V**, **Shift+X** (move the selected commando to the cursor) and
 **Ctrl+Shift+N** (complete the mission).
+
+## WASD and ESDF keys
+
+Steam version. Choose the keys in the settings menu (**Ctrl+Shift+F10**, *Keys*); they work at once.
+
+| | WASD | ESDF |
+|---|---|---|
+| Move the camera, drive vehicles | W A S D | E S D F |
+| Turn the camera | Alt+A, Alt+D | Alt+S, Alt+F |
+
+The arrow keys keep working. Actions that used those letters move to other keys, some of them
+to Alt and a letter; the action buttons show the new ones. If you had chosen keys of your own,
+they are kept and can be selected again as *Your own*. The game's Configure Controls screen
+can still change the letters of a preset, but it does not show Alt combinations.
 
 ## Known limitations
 
