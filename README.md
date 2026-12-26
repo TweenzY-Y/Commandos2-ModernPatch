@@ -54,6 +54,8 @@ It also fixes several bugs of the original game at modern resolutions.
 - Rare crashes during missions, for example when an alarm goes off (the game read past
   the end of its own buffers).
 - Quick repeated clicks in the inventory were ignored (picking up and dropping an item).
+- Quicksave and Save Game in the pause menu gave no sign that the game was saved: the
+  "Saving, please wait" screen is now shown long enough to be seen (Steam version).
 - The cheat password changed in the Steam version: both `PYROFOREVER` and the classic
   `GONZOANDJON` work, or enable cheats with `Cheats=1`.
 

@@ -4097,6 +4097,10 @@ namespace addr {
     static uintptr_t LoadScreenBegin = 0x4079d0, Site_LoadScreenBegin = 0x44c901;
     static uintptr_t LoadScreenBeginGeneric = 0x4075c0;
     static uintptr_t Sites_LoadScreenBeginGeneric[2] = { 0x44d4c5, 0x44e076 };
+    static uintptr_t LoadScreenDraw = 0x406af0, Site_LoadScreenDraw = 0x40799d;   // Steam only
+    // Loading screen object: percent done before the current phase / in it, kind (2 =
+    // saving), 1 = only a line of text (saving during the mission).
+    constexpr int LS_Done = 0x08, LS_Phase = 0x10, LS_Kind = 0x14, LS_TextOnly = 0x24;
     static uintptr_t VideoSetMode = 0x8ed530;   // thiscall(video, mode*); get mode = GetScreenSize
 }
 static void LoadScreenMode640();
@@ -4108,10 +4112,39 @@ static void __fastcall Hook_LoadScreenBegin(void* self, void* edx, uint32_t a1, 
 }
 // Generic loading screen ("Loading, please wait": loading a saved game), 0x4075c0
 // (thiscall(kind), called at 0x44d4c5 and 0x44e076).
+static DWORD g_loadScreenStart = 0;
+static int g_loadScreenShown = 0;       // percent
 static void __fastcall Hook_LoadScreenBeginGeneric(void* self, void* edx, uint32_t kind)
 {
     LoadScreenMode640();
+    g_loadScreenStart = GetTickCount();
+    g_loadScreenShown = 0;
     ((PFN_Void1)addr::LoadScreenBeginGeneric)(self, edx, (void*)(uintptr_t)kind);
+}
+// Saving from the pause menu takes a few milliseconds, so its loading screen was gone
+// before it could be seen: let the fuse burn down in SAVE_SCREEN_MS. A save that takes
+// longer than that is not delayed.
+constexpr int SAVE_SCREEN_MS = 700, SAVE_SCREEN_STEP = 4;
+static void __fastcall Hook_LoadScreenDraw(void* self, void* edx)
+{
+    uintptr_t s = (uintptr_t)self;
+    int& done = At<int>(s, addr::LS_Done);
+    int& phase = At<int>(s, addr::LS_Phase);
+    if (At<int>(s, addr::LS_Kind) == 2 && !At<uint8_t>(s, addr::LS_TextOnly)) {
+        const int oldDone = done, oldPhase = phase, target = (std::min)(oldDone + oldPhase, 100);
+        phase = 0;
+        while (g_loadScreenShown + SAVE_SCREEN_STEP < target) {
+            g_loadScreenShown += SAVE_SCREEN_STEP;
+            const int wait = g_loadScreenShown * SAVE_SCREEN_MS / 100 - (int)(GetTickCount() - g_loadScreenStart);
+            if (wait <= 0) continue;
+            done = g_loadScreenShown;
+            ((PFN_Void0)addr::LoadScreenDraw)(self, edx);
+            Sleep(wait);
+        }
+        done = oldDone;
+        phase = oldPhase;
+    }
+    ((PFN_Void0)addr::LoadScreenDraw)(self, edx);
 }
 static VideoMode g_modeBeforeLoadScreen;
 static bool g_loadScreenSwitched = false;
@@ -4181,6 +4214,7 @@ static void PatchHDMenus()
     for (uintptr_t site : addr::Sites_LoadScreenBeginGeneric)
         ok += PatchBranch(site, addr::LoadScreenBeginGeneric, (void*)&Hook_LoadScreenBeginGeneric) ? 1 : 0;
     Log("HD pause menu: %d/7 patched\n", ok);
+    if (!g_gog) Log("save screen: %s\n", PatchBranch(addr::Site_LoadScreenDraw, addr::LoadScreenDraw, (void*)&Hook_LoadScreenDraw) ? "ok" : "site mismatch");
 }
 
 // ---------------------------------------------------------------------------
