@@ -33,7 +33,7 @@ namespace addr {
     constexpr int W_Left = 0x34, W_Top = 0x38, W_Right = 0x3c, W_Children = 0x4c;
     constexpr int LS_Nodes = 0x94, LS_Count = 0xa0, LS_Editing = 0xa8, LS_Selected = 0xac, LS_First = 0xb0, LS_RowHeight = 0xb4, LS_Rows = 0xb8;
     constexpr int PI_Editor = 8, PI_Name = 0xc, PI_Number = 0x10;
-    constexpr int ED_Text = 4, ED_Cursor = 0x18, ED_CursorVisible = 0x20;
+    constexpr int ED_Text = 4, ED_Replacing = 0xc, ED_MaxWidth = 0x14, ED_Cursor = 0x18, ED_CursorVisible = 0x20;
     // Message box, a child of its panel with an empty place while closed. Kind 1 has OK and
     // Cancel, each {left, top, width, height}. The window that asked has the question.
     constexpr int MB_Kind = 0xb4, MB_Ok = 0xc4, MB_Cancel = 0xe0, W_Parent = 0x48, W_Asking = 0x70, W_Question = 0x78;
@@ -844,6 +844,14 @@ static void DrawScrollBar(const HdMenuArt& art, uint16_t* px, int pitch, uintptr
     DrawThumb(art, px, pitch, (art.scroll.left + art.scroll.right) / 2, ScrollPinY(art, list), g_scrollDragged || part == 0);
 }
 
+// The game takes letters while the name, in its own font, fits in the narrow list it had.
+// Here they are taken while the name fits in this one. Typing over the old name always is.
+static void LimitName(const HdMenuArt& art, uintptr_t editor, const std::string& name, int w, int h)
+{
+    const bool room = At<uint8_t>(editor, addr::ED_Replacing) || TextEnd(art, (name + "W").c_str(), w + art.textSize * 2, h) <= w;
+    At<int>(editor, addr::ED_MaxWidth) = room ? 0x7FFF : 0;
+}
+
 // The players, as the game's own list has them; the name being typed comes from its editor.
 static void DrawPlayers(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t list, POINT mouse)
 {
@@ -871,6 +879,7 @@ static void DrawPlayers(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t
         const uintptr_t editor = item == editing ? At<uintptr_t>(item, addr::PI_Editor) : 0;
         const std::string name = Capitals(editor ? At<const char*>(editor, addr::ED_Text) : At<const char*>(item, addr::PI_Name));
         DrawMenuText(art, px, pitch, r, name.c_str(), TextLeft, ink);
+        if (editor) LimitName(art, editor, name, r.right - r.left, r.bottom - r.top);
         if (!editor || !At<uint8_t>(editor, addr::ED_CursorVisible)) continue;
         const std::string before = name.substr(0, (std::max)(0, At<int>(editor, addr::ED_Cursor)));
         const int spaces = (int)(before.size() - (before.find_last_not_of(' ') + 1));

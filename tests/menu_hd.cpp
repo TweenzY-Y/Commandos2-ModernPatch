@@ -131,6 +131,17 @@ int main(int argc, char** argv)
     ListScrollMessage(pl, w, WM_LBUTTONUP, 0, MAKELPARAM(300, 5000));
     CHECK(!g_scrollDragged && !g_scrollPressed);
 
+    // A name takes letters while it fits; the first one replaces the old name, however long.
+    std::vector<int> typing(0x10);
+    const uintptr_t editor = (uintptr_t)typing.data();
+    LimitName(pl, editor, "SHORT", 500, 54);
+    CHECK(At<int>(editor, addr::ED_MaxWidth) > 245);
+    LimitName(pl, editor, std::string(60, 'W'), 500, 54);
+    CHECK(At<int>(editor, addr::ED_MaxWidth) == 0);
+    At<uint8_t>(editor, addr::ED_Replacing) = 1;
+    LimitName(pl, editor, std::string(60, 'W'), 500, 54);
+    CHECK(At<int>(editor, addr::ED_MaxWidth) > 245);
+
     CHECK(LoadText("[screen]\nsize=840,364\n[text]\nsize=31\n[control0]\nto=111,212,361,304\nfrom=1,1\n"
                    "[control1]\nto=479,212,729,304\nfrom=1,1\n[message]\nrect=50,50,790,196\n", g_confirmArt));
     const int ok[] = { 177, 244, 120, 48 }, cancel[] = { 341, 244, 120, 48 };
