@@ -86,8 +86,9 @@ int main(int argc, char** argv)
 
     // The players' list and the confirmation box lead to the game's own rows and buttons.
     const char* players = "[screen]\nsize=1920,1080\n[text]\nsize=31\n[control0]\nto=0,0,10,10\nfrom=1,1\n"
-                          "[list]\nrect=640,249,1284,789\nname=650\nnumber=%d\n";
-    char text[256];
+                          "[thumb]\nsize=76,64\ncenter=36,31\n[scroll]\nrect=1232,249,1284,789\n"
+                          "[list]\nrect=640,249,1284,789\nname=650\nrow=644,46\nnumber=%d\n";
+    char text[400];
     HdMenuArt pl, bad3;
     sprintf_s(text, players, 1268);
     CHECK(LoadText(text, pl) && pl.list.right == 1284 && pl.listNumber == 1268);
@@ -101,6 +102,35 @@ int main(int argc, char** argv)
         p = ListToOriginal(pl, w, 249 + row * 54 + y);
         CHECK(p.x > 173 && p.x < 465 && (p.y - 106) / 22 == row);
     }
+    // Scrolling: nothing to do while everything fits; then the bar, its arrows and the wheel.
+    At<int>(w, addr::LS_Count) = 10;
+    CHECK(!ScrollShown(pl, w));
+    ListScrollMessage(pl, w, WM_MOUSEWHEEL, MAKEWPARAM(0, -120), 0);
+    CHECK(At<int>(w, addr::LS_First) == 0 && !ListScrollMessage(pl, w, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(1258, 260)));
+    At<int>(w, addr::LS_Count) = 34;
+    CHECK(ScrollShown(pl, w));
+    for (int f = 0; f <= 24; f++) {
+        ListScrollTo(w, f);
+        CHECK(ScrollFirstAt(pl, w, ScrollPinY(pl, w)) == f && ScrollPartAt(pl, w, ScrollPinY(pl, w)) == 0);
+    }
+    ListScrollTo(w, 99);
+    CHECK(At<int>(w, addr::LS_First) == 24);
+    ListScrollMessage(pl, w, WM_MOUSEWHEEL, MAKEWPARAM(0, 120), 0);
+    CHECK(At<int>(w, addr::LS_First) == 23);
+    CHECK(ListScrollMessage(pl, w, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(1258, 260)) && At<int>(w, addr::LS_First) == 22);
+    CHECK(ListScrollMessage(pl, w, WM_LBUTTONUP, 0, MAKELPARAM(900, 400)));                 // not a click on a name
+    CHECK(!ListScrollMessage(pl, w, WM_LBUTTONUP, 0, MAKELPARAM(900, 400)));
+    CHECK(ListScrollMessage(pl, w, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(1258, 310)) && At<int>(w, addr::LS_First) == 12);
+    const int pin = ScrollPinY(pl, w);
+    ListScrollMessage(pl, w, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(1258, pin + 9));
+    CHECK(g_scrollDragged && At<int>(w, addr::LS_First) == 12);
+    ListScrollMessage(pl, w, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(300, pin + 9));
+    CHECK(At<int>(w, addr::LS_First) == 12);
+    ListScrollMessage(pl, w, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(300, 5000));
+    CHECK(At<int>(w, addr::LS_First) == 24);
+    ListScrollMessage(pl, w, WM_LBUTTONUP, 0, MAKELPARAM(300, 5000));
+    CHECK(!g_scrollDragged && !g_scrollPressed);
+
     CHECK(LoadText("[screen]\nsize=840,364\n[text]\nsize=31\n[control0]\nto=111,212,361,304\nfrom=1,1\n"
                    "[control1]\nto=479,212,729,304\nfrom=1,1\n[message]\nrect=50,50,790,196\n", g_confirmArt));
     const int ok[] = { 177, 244, 120, 48 }, cancel[] = { 341, 244, 120, 48 };

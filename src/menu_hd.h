@@ -29,7 +29,7 @@ namespace addr {
     // Of a window: its place on the screen. Of a list: ring of nodes {previous, next, item}
     // starting with one that holds no item, then what is being shown.
     constexpr int W_Left = 0x34, W_Top = 0x38, W_Right = 0x3c, W_Children = 0x4c;
-    constexpr int LS_Nodes = 0x94, LS_Editing = 0xa8, LS_Selected = 0xac, LS_First = 0xb0, LS_RowHeight = 0xb4, LS_Rows = 0xb8;
+    constexpr int LS_Nodes = 0x94, LS_Count = 0xa0, LS_Editing = 0xa8, LS_Selected = 0xac, LS_First = 0xb0, LS_RowHeight = 0xb4, LS_Rows = 0xb8;
     constexpr int PI_Editor = 8, PI_Name = 0xc, PI_Number = 0x10;
     constexpr int ED_Text = 4, ED_Cursor = 0x18, ED_CursorVisible = 0x20;
     // Message box, a child of its panel with an empty place while closed. Kind 1 has OK and
@@ -71,6 +71,11 @@ struct HdMenuArt {
     int enemyViewPins[2] = {};      // where its pin is for On and for Off
     RECT list = {};                 // of the players; the rows fill it
     int listName = 0, listNumber = 0;   // left edge of the names, right edge of the numbers
+    int rowW = 0, rowH = 0;         // the strip behind the selected row
+    std::vector<uint16_t> row;
+    RECT scroll = {};               // column at the right of the list, only used when some rows do not fit:
+    std::vector<uint8_t> bar;       // an arrow (a square) at each end and the rail, plain and lit
+    int barPitch = 0;
     RECT message = {};              // the question, in the confirmation box
     int textSize = 0;
     char face[LF_FACESIZE] = {};
@@ -204,6 +209,15 @@ static bool LoadMenuLayout(const char* ini, HdMenuArt& art)
     if (ReadRect(ini, "list", "rect", &art.list) &&
         (!inside(art.list) || !ReadInts(ini, "list", "name", &art.listName, 1) || !ReadInts(ini, "list", "number", &art.listNumber, 1) ||
          art.listName < art.list.left || art.listName >= art.listNumber || art.listNumber > art.list.right)) return false;
+    if (art.list.right) {
+        if (!ReadInts(ini, "list", "row", size, 2) || size[0] < 1 || size[1] < 1 ||
+            size[0] > art.list.right - art.list.left || size[1] > art.list.bottom - art.list.top) return false;
+        art.rowW = size[0]; art.rowH = size[1];
+        if (!ReadRect(ini, "scroll", "rect", &art.scroll) || !inside(art.scroll) || art.scroll.right != art.list.right ||
+            art.scroll.top != art.list.top || art.scroll.bottom != art.list.bottom ||
+            art.scroll.left - art.listName < art.list.right - art.scroll.left ||
+            art.scroll.bottom - art.scroll.top < 4 * (art.scroll.right - art.scroll.left)) return false;
+    }
     art.controls.clear();
     art.sliders.clear();
     char section[16];
@@ -230,7 +244,7 @@ static bool LoadMenuLayout(const char* ini, HdMenuArt& art)
         art.sliders.push_back(s);
     }
     const bool thumb = ReadInts(ini, "thumb", "size", size, 2);
-    if (!thumb && (!art.sliders.empty() || art.enemyView.right)) return false;
+    if (!thumb && (!art.sliders.empty() || art.enemyView.right || art.list.right)) return false;
     if (thumb) {
         int center[2];
         if (!ReadInts(ini, "thumb", "center", center, 2)) return false;
@@ -342,6 +356,12 @@ static bool MenuArtReady(HdMenuArt& art)
         sprintf_s(path, "%s\\thumb.bmp", dir);
         if (!ReadBitmap24(path, art.thumbW * 2, art.thumbH * 2, art.thumb, &art.thumbPitch)) return false;
     }
+    if (art.list.right) {
+        sprintf_s(path, "%s\\row.bmp", dir);
+        if (!LoadMenuBitmap(path, art.rowW, art.rowH, art.row)) return false;
+        sprintf_s(path, "%s\\bar.bmp", dir);
+        if (!ReadBitmap24(path, (art.scroll.right - art.scroll.left) * 2, (art.scroll.bottom - art.scroll.top) * 2, art.bar, &art.barPitch)) return false;
+    }
     // Without it the picture just stands still.
     sprintf_s(path, "%s\\anim.bin", dir);
     if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES && !LoadMenuAnim(path, art)) Log("HD menu: invalid %s\n", path);
@@ -426,6 +446,51 @@ static uintptr_t ListObject(uintptr_t panel)
     return l && *(uintptr_t*)l == addr::VT_List && At<int>(l, addr::LS_Rows) > 0 && At<int>(l, addr::LS_RowHeight) > 0 ? l : 0;
 }
 
+// How many rows are above the first one when scrolled all the way down.
+static int ListScrollMax(uintptr_t list)
+{
+    return (std::max)(0, At<int>(list, addr::LS_Count) - At<int>(list, addr::LS_Rows));
+}
+
+static void ListScrollTo(uintptr_t list, int first)
+{
+    At<int>(list, addr::LS_First) = (std::max)(0, (std::min)(ListScrollMax(list), first));
+}
+
+// The pin's centre: its first place and how far it goes, between the arrows.
+static void ScrollRail(const HdMenuArt& art, int* start, int* travel)
+{
+    const int arrow = art.scroll.right - art.scroll.left, half = art.thumbH / 2;
+    *start = art.scroll.top + arrow + half;
+    *travel = art.scroll.bottom - arrow - half - *start;
+}
+
+static int ScrollPinY(const HdMenuArt& art, uintptr_t list)
+{
+    int start, travel;
+    ScrollRail(art, &start, &travel);
+    const int most = ListScrollMax(list);
+    return start + (most ? travel * At<int>(list, addr::LS_First) / most : 0);
+}
+
+static int ScrollFirstAt(const HdMenuArt& art, uintptr_t list, int y)
+{
+    int start, travel;
+    ScrollRail(art, &start, &travel);
+    return (int)floor((double)(y - start) * ListScrollMax(list) / travel + 0.5);
+}
+
+static bool ScrollShown(const HdMenuArt& art, uintptr_t list) { return art.scroll.right && ListScrollMax(list) > 0; }
+
+// -1 and 1: above and below the pin, 0: on it, -2 and 2: the arrows.
+static int ScrollPartAt(const HdMenuArt& art, uintptr_t list, int y)
+{
+    const int arrow = art.scroll.right - art.scroll.left, pin = ScrollPinY(art, list);
+    if (y < art.scroll.top + arrow) return -2;
+    if (y >= art.scroll.bottom - arrow) return 2;
+    return y < pin - art.thumbH / 2 ? -1 : y > pin + art.thumbH / 2 ? 1 : 0;
+}
+
 static POINT ListToOriginal(const HdMenuArt& art, uintptr_t list, int y)
 {
     const int rows = At<int>(list, addr::LS_Rows), height = At<int>(list, addr::LS_RowHeight);
@@ -502,8 +567,10 @@ static bool MenuHdMapPoint(int& x, int& y)
     POINT p = kNoControl;
     const uintptr_t popup = panel ? CurrentPopup(mainMenu, panel) : 0;
     const uintptr_t list = panel && art == g_menuArt && PtInRect(&art->list, POINT{ x, y }) ? ListObject(panel) : 0;
+    const bool bar = list && ScrollShown(*art, list) && PtInRect(&art->scroll, POINT{ x, y });
     if (popup) p = PopupToOriginal(*art, popup, x, y);
     else if (panel && PanelAsking(panel)) {}
+    else if (bar) {}
     else if (list) p = ListToOriginal(*art, list, y);
     else if (panel && art == g_menuArt) {
         // A dragged pin follows the mouse wherever it goes.
@@ -535,13 +602,55 @@ static bool EnemyViewSlider(const HdMenuArt& art, UINT msg, LPARAM lp)
     return msg != WM_MOUSEMOVE;
 }
 
+// The original list only scrolls with the keyboard. Here: a bar and the mouse wheel.
+static bool g_scrollPressed, g_scrollDragged;
+static int g_scrollGrab;    // from the pin's centre to where it was taken
+
+static bool ListScrollMessage(const HdMenuArt& art, uintptr_t list, UINT msg, WPARAM wp, LPARAM lp)
+{
+    // The game keeps the row being typed in view.
+    const bool shown = ScrollShown(art, list) && !At<uintptr_t>(list, addr::LS_Editing);
+    const int first = At<int>(list, addr::LS_First);
+    const POINT at = { (short)LOWORD(lp), (short)HIWORD(lp) };
+    switch (msg) {
+    case WM_MOUSEWHEEL:
+        if (shown && !g_scrollDragged) ListScrollTo(list, first + ((short)HIWORD(wp) > 0 ? -1 : 1));
+        return true;
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: {
+        g_scrollDragged = false;
+        g_scrollPressed = shown && PtInRect(&art.scroll, at);
+        if (!g_scrollPressed) return false;
+        const int part = ScrollPartAt(art, list, at.y);
+        g_scrollDragged = part == 0;
+        g_scrollGrab = at.y - ScrollPinY(art, list);
+        if (part) ListScrollTo(list, first + (abs(part) == 2 ? part / 2 : part * At<int>(list, addr::LS_Rows)));
+        return true;
+    }
+    case WM_MOUSEMOVE:
+        if (!(wp & MK_LBUTTON)) g_scrollPressed = g_scrollDragged = false;
+        if (g_scrollDragged && shown) ListScrollTo(list, ScrollFirstAt(art, list, at.y - g_scrollGrab));
+        return false;
+    case WM_LBUTTONUP: {
+        // Letting go over the names must not choose one.
+        const bool pressed = g_scrollPressed;
+        g_scrollPressed = g_scrollDragged = false;
+        return pressed;
+    }
+    }
+    return false;
+}
+
 static bool MenuHdHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 {
-    if (!g_menuHdActive || !(IsControlsArt(*g_menuArt) || g_menuArt->enemyView.right)) { g_enemyViewDragged = false; return false; }
+    if (!g_menuHdActive || !(IsControlsArt(*g_menuArt) || g_menuArt->enemyView.right || g_menuArt->list.right)) { g_enemyViewDragged = false; return false; }
     uintptr_t mainMenu;
     HdMenuArt* art;
     const uintptr_t panel = CurrentMenuPanel(&mainMenu, &art);
     if (!panel || art != g_menuArt || CurrentPopup(mainMenu, panel) || PanelAsking(panel)) return false;
+    if (art->list.right) {
+        const uintptr_t list = ListObject(panel);
+        return list && ListScrollMessage(*art, list, msg, wp, lp);
+    }
     return IsControlsArt(*art) ? ControlsHandleMessage(*art, msg, wp, lp) : EnemyViewSlider(*art, msg, lp);
 }
 
@@ -599,20 +708,24 @@ static inline uint16_t Blend565(uint16_t under, int r, int g, int b, int a)
     return (uint16_t)((cr + (r - cr) * a / 255) << 11 | (cg + (g - cg) * a / 255) << 5 | (cb + (b - cb) * a / 255));
 }
 
-// With a small shadow.
+enum TextInk { InkNormal, InkQuiet, InkDark };      // Quiet: not selected; Dark: on the light strip
+
+// With a small shadow, unless it is dark.
 static void DrawMenuText(const HdMenuArt& art, uint16_t* px, int pitch, const RECT& r, const char* text,
-                         TextPlace place = TextCentre, bool bright = false)
+                         TextPlace place = TextCentre, TextInk ink = InkNormal)
 {
     const int w = r.right - r.left, h = r.bottom - r.top;
     if (w <= 0 || h <= 0 || !text || !*text) return;
     const std::vector<uint8_t>& mask = TextMask(art, text, w, h, place);
-    for (int shadow = 1; shadow >= 0; shadow--) {
+    static const int inks[][3] = { { 28, 56, 25 }, { 24, 47, 19 }, { 3, 5, 1 } };
+    const int* c = inks[ink];
+    for (int shadow = ink != InkDark; shadow >= 0; shadow--) {
         const int o = shadow * 2;
         for (int y = 0; y < h - o; y++) {
             uint16_t* row = px + (size_t)(r.top + y + o) * pitch + r.left + o;
             for (int x = 0; x < w - o; x++) {
                 int a = mask[(size_t)y * w + x];
-                if (a) row[x] = shadow ? Blend565(row[x], 1, 2, 1, a * 3 / 4) : bright ? Blend565(row[x], 31, 63, 31, a) : Blend565(row[x], 28, 56, 25, a);
+                if (a) row[x] = shadow ? Blend565(row[x], 1, 2, 1, a * 3 / 4) : Blend565(row[x], c[0], c[1], c[2], a);
             }
         }
     }
@@ -690,33 +803,56 @@ static int TextEnd(const HdMenuArt& art, const char* text, int w, int h)
     return 0;
 }
 
-// The players, as the game's own list has them; the name being typed comes from its editor.
-static void DrawPlayers(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t list)
+static void DrawScrollBar(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t list, POINT mouse)
 {
+    const int w = art.scroll.right - art.scroll.left, h = art.scroll.bottom - art.scroll.top;
+    auto draw = [&](bool hot, int y, int height) {
+        const uint8_t* src = &art.bar[(size_t)((hot ? h : h * 2) - 1 - y) * art.barPitch];
+        DrawSprite(art, px, pitch, src, art.barPitch, w, w, height, art.scroll.left, art.scroll.top + y);
+    };
+    const int part = PtInRect(&art.scroll, mouse) ? ScrollPartAt(art, list, mouse.y) : 1;
+    draw(false, 0, h);
+    if (!g_scrollDragged && abs(part) == 2) draw(true, part < 0 ? 0 : h - w, w);
+    DrawThumb(art, px, pitch, (art.scroll.left + art.scroll.right) / 2, ScrollPinY(art, list), g_scrollDragged || part == 0);
+}
+
+// The players, as the game's own list has them; the name being typed comes from its editor.
+static void DrawPlayers(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t list, POINT mouse)
+{
+    ListScrollTo(list, At<int>(list, addr::LS_First));     // the game leaves a gap when players are deleted
     const int rows = At<int>(list, addr::LS_Rows), first = At<int>(list, addr::LS_First), selected = At<int>(list, addr::LS_Selected);
     const uintptr_t nodes = list + addr::LS_Nodes, editing = At<uintptr_t>(list, addr::LS_Editing);
     const int height = art.list.bottom - art.list.top;
+    const bool scroll = ScrollShown(art, list);
+    const int narrower = scroll ? art.scroll.right - art.scroll.left : 0, numbers = art.listNumber - narrower;
     int i = 0;
     for (uintptr_t n = At<uintptr_t>(nodes, 4); n && n != nodes && i < first + rows; n = At<uintptr_t>(n, 4), i++) {
         const uintptr_t item = At<uintptr_t>(n, 8);
         if (i < first || !item || *(uintptr_t*)item != addr::VT_PlayerItem) continue;
         const int row = i - first;
-        RECT r = { art.listName, art.list.top + row * height / rows, art.listNumber, art.list.top + (row + 1) * height / rows };
+        RECT r = { art.listName, art.list.top + row * height / rows, numbers, art.list.top + (row + 1) * height / rows };
+        const TextInk ink = i == selected ? InkDark : InkQuiet;
+        if (i == selected) {
+            const int top = (r.top + r.bottom - art.rowH) / 2, w = (std::min)(art.rowW, (int)(art.list.right - art.list.left) - narrower);
+            for (int y = (std::max)(0, -top); y < art.rowH && top + y < art.h; y++)
+                memcpy(px + (size_t)(top + y) * pitch + art.list.left, &art.row[(size_t)y * art.rowW], w * 2);
+        }
         char number[16];
         sprintf_s(number, "(%d)", At<int>(item, addr::PI_Number));
-        DrawMenuText(art, px, pitch, r, number, TextRight, i == selected);
-        r.right -= art.textSize * 3;        // room for the number
+        DrawMenuText(art, px, pitch, r, number, TextRight, ink);
+        r.right -= TextEnd(art, number, r.right - r.left, r.bottom - r.top) + art.textSize / 2;
         const uintptr_t editor = item == editing ? At<uintptr_t>(item, addr::PI_Editor) : 0;
         const std::string name = Capitals(editor ? At<const char*>(editor, addr::ED_Text) : At<const char*>(item, addr::PI_Name));
-        DrawMenuText(art, px, pitch, r, name.c_str(), TextLeft, i == selected);
+        DrawMenuText(art, px, pitch, r, name.c_str(), TextLeft, ink);
         if (!editor || !At<uint8_t>(editor, addr::ED_CursorVisible)) continue;
         const std::string before = name.substr(0, (std::max)(0, At<int>(editor, addr::ED_Cursor)));
         const int spaces = (int)(before.size() - (before.find_last_not_of(' ') + 1));
         const int x0 = r.left + TextEnd(art, before.c_str(), r.right - r.left, r.bottom - r.top) + 3 + spaces * art.textSize / 3;
         const int y0 = (r.top + r.bottom + art.textSize) / 2 - 4;
         for (int y = y0; y < y0 + 3; y++)
-            for (int x = x0; x < (std::min)(x0 + art.textSize / 2, (int)art.listNumber); x++) px[(size_t)y * pitch + x] = 0xFFFF;
+            for (int x = x0; x < (std::min)(x0 + art.textSize / 2, numbers); x++) px[(size_t)y * pitch + x] = ink == InkDark ? 3 << 11 | 5 << 5 | 1 : 0xFFFF;
     }
+    if (scroll) DrawScrollBar(art, px, pitch, list, mouse);
 }
 
 static void DrawPopup(const HdMenuArt& screen, uint16_t* px, int pitch, uintptr_t popup, POINT mouse)
@@ -792,7 +928,7 @@ static void MenuHdComposite(void* canvas)
         DrawThumb(art, px, pitch, art.enemyViewPins[g_cfg.enemyView ? 0 : 1], (art.enemyView.top + art.enemyView.bottom) / 2,
                   g_enemyViewDragged || (!blocked && dragged < 0 && PtInRect(&art.enemyView, mouse)));
     const uintptr_t list = art.list.right ? ListObject(panel) : 0;
-    if (list) DrawPlayers(art, px, pitch, list);
+    if (list) DrawPlayers(art, px, pitch, list, blocked ? POINT{ -1, -1 } : mouse);
     if (popup) DrawPopup(art, px, pitch, popup, MenuBlocksGame() ? POINT{ -1, -1 } : mouse);
     UnlockSurface(surf);
     if (!MenuBlocksGame()) DrawRealCursor(canvas);
