@@ -30,10 +30,22 @@ static bool HdVideoPath(const char* dir, const char* path, char (&hd)[MAX_PATH])
     return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-// The introduction runs at 640x480: go to HD and keep the picture at 4:3.
+// Whether cnc-ddraw stretches the 640x480 screens to the whole monitor (maintas=false).
+static bool StretchesScreen()
+{
+    if (!g_useCnc) return false;
+    char ini[MAX_PATH], value[16];
+    sprintf_s(ini, "%s\\cnc-ddraw\\ddraw.ini", g_modDir);
+    GetPrivateProfileStringA("ddraw", "maintas", "true", value, sizeof(value), ini);
+    GetPrivateProfileStringA("comm2", "maintas", value, value, sizeof(value), ini);   // of this game only
+    return !_stricmp(value, "false") || !strcmp(value, "0");
+}
+
+// The introduction runs at 640x480: go to HD, where the picture fills the screen or stays
+// at 4:3, as the original does.
 static int __fastcall Hook_IntroVideoOpen(void* player, void* edx, void* video, const char* path, void* surface, const VideoRect* rect, uint32_t flags)
 {
-    static const VideoRect kMiddle = { 240, 0, 1440, 1080 };
+    static const VideoRect kMiddle = { 240, 0, 1440, 1080 }, kWhole = { 0, 0, 1920, 1080 };
     char hd[MAX_PATH];
     uintptr_t mainMenu;
     HdMenuArt* art;
@@ -43,7 +55,7 @@ static int __fastcall Hook_IntroVideoOpen(void* player, void* edx, void* video, 
         MenuHdSetMode(1920, 1080);
         path = hd;
     }
-    if (g_introPanel) rect = &kMiddle;   // also for an original that follows an HD one
+    if (g_introPanel) rect = StretchesScreen() ? &kWhole : &kMiddle;   // also for an original that follows an HD one
     return ((PFN_VideoOpen)addr::VideoOpen)(player, edx, video, path, surface, rect, flags);
 }
 
