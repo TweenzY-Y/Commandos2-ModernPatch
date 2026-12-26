@@ -412,10 +412,27 @@ static POINT PopupOrigin(const HdMenuArt& screen)
     return { (screen.w - g_confirmArt.w) / 2, (screen.h - g_confirmArt.h) / 2 };
 }
 
+static bool OutsidePopup(const HdMenuArt& screen, int x, int y)
+{
+    const POINT o = PopupOrigin(screen);
+    return x < o.x || y < o.y || x >= o.x + g_confirmArt.w || y >= o.y + g_confirmArt.h;
+}
+
+// The mouse button went down outside the message box: letting go outside it too is Cancel.
+static bool g_popupLeaving;
+
+static void PopupMouseButton(const HdMenuArt& screen, uintptr_t popup, UINT msg, LPARAM lp)
+{
+    const bool outside = popup && OutsidePopup(screen, (short)LOWORD(lp), (short)HIWORD(lp));
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) g_popupLeaving = outside;
+    else if (!popup || (msg == WM_LBUTTONUP && !outside)) g_popupLeaving = false;
+}
+
 static POINT PopupToOriginal(const HdMenuArt& screen, uintptr_t popup, int x, int y)
 {
     const POINT o = PopupOrigin(screen);
-    const int i = HdControlAt(g_confirmArt, x - o.x, y - o.y);
+    int i = HdControlAt(g_confirmArt, x - o.x, y - o.y);
+    if (g_popupLeaving && OutsidePopup(screen, x, y)) i = 1;
     if (i < 0) return kNoControl;
     const int* r = &At<int>(popup, i ? addr::MB_Cancel : addr::MB_Ok);
     return { r[0] + r[2] / 2, r[1] + r[3] / 2 };
@@ -642,6 +659,12 @@ static bool ListScrollMessage(const HdMenuArt& art, uintptr_t list, UINT msg, WP
 
 static bool MenuHdHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 {
+    if (g_menuHdActive) {
+        uintptr_t mainMenu;
+        HdMenuArt* art;
+        const uintptr_t panel = CurrentMenuPanel(&mainMenu, &art);
+        if (panel) PopupMouseButton(*art, CurrentPopup(mainMenu, panel), msg, lp);
+    }
     if (!g_menuHdActive || !(IsControlsArt(*g_menuArt) || g_menuArt->enemyView.right || g_menuArt->list.right)) { g_enemyViewDragged = false; return false; }
     uintptr_t mainMenu;
     HdMenuArt* art;

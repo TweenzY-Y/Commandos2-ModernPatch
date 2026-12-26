@@ -143,6 +143,20 @@ int main(int argc, char** argv)
     p = PopupToOriginal(pl, w, 1500, 336);       // over a button of the screen behind it
     CHECK(p.x == kNoControl.x && p.y == kNoControl.y);
 
+    // Pressing and letting go outside the box is Cancel; not when either happens inside it.
+    auto leads = [&](POINT down, POINT up) {
+        PopupMouseButton(pl, w, WM_LBUTTONDOWN, MAKELPARAM(down.x, down.y));
+        PopupMouseButton(pl, w, WM_LBUTTONUP, MAKELPARAM(up.x, up.y));
+        return (int)PopupToOriginal(pl, w, up.x, up.y).x;
+    };
+    const POINT out = { 100, 100 }, plain = { 960, 400 }, okButton = { 776, 616 };
+    CHECK(leads(out, out) == 401);
+    CHECK(leads(plain, out) == kNoControl.x && leads(okButton, out) == kNoControl.x && leads(out, plain) == kNoControl.x);
+    CHECK(PopupToOriginal(pl, w, out.x, out.y).x == kNoControl.x);       // just passing over
+    PopupMouseButton(pl, w, WM_LBUTTONDOWN, MAKELPARAM(100, 100));
+    PopupMouseButton(pl, 0, WM_MOUSEMOVE, MAKELPARAM(100, 100));         // answered: the next box starts afresh
+    CHECK(!g_popupLeaving);
+
     // The message box is found among the panel's children, but only while it is open.
     std::vector<int> panelData(0x40), menuData(0x40);
     const uintptr_t panel = (uintptr_t)panelData.data(), menu = (uintptr_t)menuData.data(), ring = panel + addr::W_Children;
