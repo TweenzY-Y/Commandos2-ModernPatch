@@ -1,0 +1,624 @@
+// Redesigned main menu screens (Steam). While a screen with an art pack is shown,
+// the display runs at the pack's resolution and the finished artwork covers the
+// game's own 640x480 drawing. The game keeps laying out and handling its original
+// controls: the mouse is translated from the new controls to the old ones.
+//
+// Pack: <game>\Commandos2-ModernPatch\hd\{main,options,sound,game,controls}\
+//   normal.bmp, hover.bmp   the whole screen, with no / every control highlighted
+//   thumb.bmp               slider pin: colour | coverage, normal over highlighted
+//   anim.bin                main menu: the frames of the two swaying palms
+//   font.ttf                font of the texts that change
+//   layout.ini              where the controls are now (to) and were (from)
+// The pack is made from the player's own game files and is not part of the patch.
+#include <algorithm>
+#include <map>
+
+namespace addr {
+    static uintptr_t VT_MainMenu     = 0xB17624;  // main menu screen; panel shown at +0xC
+    static uintptr_t VT_MainPanel    = 0xB1909C;  // CPantallaMenuPrincipal
+    static uintptr_t VT_OptionsPanel = 0xB16B94;  // CPantallaMenuOpciones; +0x94: 0 = opened from the main menu
+    static uintptr_t VT_SoundPanel   = 0xB180CC;  // CPantallaMenuOpcionesSonido, same +0x94
+    static uintptr_t VT_GamePanel    = 0xB16CC4;  // CPantallaMenuOpcionesJuego, same +0x94
+    static uintptr_t VT_ControlsPanel = 0xB18894; // Configure Controls, same +0x94; see controls_hd.h
+    static uintptr_t VT_Slider       = 0xB1C98C;
+    constexpr int SL_Min = 0xb0, SL_Max = 0xb4, SL_Value = 0xbc, SL_Dragging = 0xc0;
+    constexpr int SL_Texts = 0xdc, SL_TextCount = 0xe0;     // char*[], indexed by the value
+    // Of a slider: distance from its left edge to the pin's centre at the minimum, and the pin's travel.
+    constexpr int SL_PinStart = 0xa8, SL_PinTravel = 0xac;
+    constexpr int J_PerfResult = 0xf0, GP_Performance = 0xd4;  // 1..3; slider with the matching texts
+    constexpr int MP_OtherLayout = 0xc8;   // of the main panel: byte, five picture buttons instead of the texts
+    // Background animation of the main menu (tst.arlc): parts of 0x4c bytes, each with its
+    // own position in time; the game shows its frames back and forth (0x81edc0).
+    constexpr int MM_Anim = 0x9c, AN_PartCount = 0x38, AN_Parts = 0x3c, AN_PartSize = 0x4c, AN_Time = 0x44;
+    constexpr int MM_Panel = 0xc, MM_Popup = 0x18, OP_Owner = 0x94, OP_Mode = 0xd4;
+}
+
+struct HdControl { RECT to; POINT from; };
+// Slides horizontally: x maps linearly from `to` to fromX0..fromX1.
+struct HdSlider { RECT to; int fromX0, fromX1, fromY; int field; RECT value; };
+// A part of the screen that moves. Every frame holds, per row, a count of runs and the
+// runs: pixels to skip, pixels that follow, and those in RGB565.
+struct HdAnimPart { int x, y, w, h; std::vector<size_t> frames; };
+struct HdMenuArt {
+    const char* dir;
+    uintptr_t* panelVt;
+    bool tried = false, ready = false;
+    int w = 0, h = 0;
+    std::vector<uint16_t> normal, hover;
+    std::vector<uint8_t> thumb;     // 24-bit bottom-up rows
+    int thumbW = 0, thumbH = 0, thumbPitch = 0;
+    POINT thumbCenter = {};
+    std::vector<HdControl> controls;
+    std::vector<HdSlider> sliders;
+    std::vector<uint16_t> anim;     // anim.bin; the frames are offsets into it
+    std::vector<HdAnimPart> animParts;
+    RECT label = {}, result = {};   // empty: not on this screen
+    RECT enemyView = {};            // On/Off slider of the mod's own option
+    int enemyViewPins[2] = {};      // where its pin is for On and for Off
+    int textSize = 0;
+    char face[LF_FACESIZE] = {};
+    HdMenuArt(const char* d = "", uintptr_t* vt = nullptr) : dir(d), panelVt(vt) {}
+};
+static HdMenuArt g_menuArts[] = {
+    { "main", &addr::VT_MainPanel }, { "options", &addr::VT_OptionsPanel },
+    { "sound", &addr::VT_SoundPanel }, { "game", &addr::VT_GamePanel },
+    { "controls", &addr::VT_ControlsPanel },
+};
+static HdMenuArt* g_menuArt = nullptr;   // of the screen being shown while g_menuHdActive
+static bool g_menuHdEnabled = false;
+// A place on the original screens where nothing reacts to the mouse.
+static const POINT kNoControl = { 2, 2 };
+// Highlights have soft shadows outside the clickable area.
+static const int kHighlightMargin = 16;
+
+static int HdControlAt(const HdMenuArt& art, int x, int y)
+{
+    for (size_t i = 0; i < art.controls.size(); i++)
+        if (PtInRect(&art.controls[i].to, POINT{ x, y })) return (int)i;
+    return -1;
+}
+
+static POINT HdToOriginal(const HdMenuArt& art, int x, int y)
+{
+    int i = HdControlAt(art, x, y);
+    return i < 0 ? kNoControl : art.controls[i].from;
+}
+
+static int HdSliderAt(const HdMenuArt& art, int x, int y)
+{
+    for (size_t i = 0; i < art.sliders.size(); i++)
+        if (PtInRect(&art.sliders[i].to, POINT{ x, y })) return (int)i;
+    return -1;
+}
+
+// Also used past the slider's ends while dragging; the game limits the value.
+static POINT SliderToOriginal(const HdSlider& s, int x)
+{
+    int ox = s.fromX0 + (int)floor((x + 0.5 - s.to.left) * (s.fromX1 - s.fromX0) / (s.to.right - s.to.left));
+    return { (std::max)(0, (std::min)(639, ox)), s.fromY };
+}
+
+static int SliderFromOriginal(const HdSlider& s, double ox)
+{
+    return (int)(s.to.left + (ox - s.fromX0) * (s.to.right - s.to.left) / (s.fromX1 - s.fromX0) + 0.5);
+}
+
+// 24-bit bottom-up DIB rows -> RGB565 with a 4x4 ordered dither (the canvas has 16
+// bits per pixel; without it the soft shadows show bands).
+static std::vector<uint16_t> DitherTo565(const uint8_t* bits, int pitch, int w, int h)
+{
+    static const int bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+    std::vector<uint16_t> out((size_t)w * h);
+    for (int y = 0; y < h; y++) {
+        const uint8_t* p = bits + (size_t)(h - 1 - y) * pitch;
+        for (int x = 0; x < w; x++, p += 3) {
+            int d = bayer[y & 3][x & 3];
+            int b = (std::min)(255, p[0] + d / 2), g = (std::min)(255, p[1] + d / 4), r = (std::min)(255, p[2] + d / 2);
+            out[(size_t)y * w + x] = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
+        }
+    }
+    return out;
+}
+
+static bool ReadBitmap24(const char* path, int w, int h, std::vector<uint8_t>& out, int* pitch)
+{
+    HBITMAP bmp = (HBITMAP)LoadImageA(nullptr, path, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
+    DIBSECTION ds = {};
+    bool ok = bmp && GetObjectA(bmp, sizeof(ds), &ds) == sizeof(ds) && ds.dsBm.bmBits &&
+              ds.dsBm.bmBitsPixel == 24 && ds.dsBm.bmWidth == w && ds.dsBm.bmHeight == h && ds.dsBmih.biHeight > 0;
+    if (ok) {
+        const uint8_t* bits = (const uint8_t*)ds.dsBm.bmBits;
+        *pitch = ds.dsBm.bmWidthBytes;
+        out.assign(bits, bits + (size_t)*pitch * h);
+    } else Log("HD menu: %s is missing or not a %dx%d 24-bit BMP\n", path, w, h);
+    if (bmp) DeleteObject(bmp);
+    return ok;
+}
+
+static bool LoadMenuBitmap(const char* path, int w, int h, std::vector<uint16_t>& out)
+{
+    std::vector<uint8_t> bits;
+    int pitch;
+    if (!ReadBitmap24(path, w, h, bits, &pitch)) return false;
+    out = DitherTo565(bits.data(), pitch, w, h);
+    return true;
+}
+
+static bool ReadInts(const char* ini, const char* section, const char* key, int* out, int n)
+{
+    char s[128];
+    GetPrivateProfileStringA(section, key, "", s, sizeof(s), ini);
+    const char* p = s;
+    for (int i = 0; i < n; i++) {
+        char* end;
+        out[i] = (int)strtol(p, &end, 10);
+        if (end == p) return false;
+        p = *end == ',' ? end + 1 : end;
+    }
+    return true;
+}
+
+static bool ReadRect(const char* ini, const char* section, const char* key, RECT* r)
+{
+    int v[4];
+    if (!ReadInts(ini, section, key, v, 4)) return false;
+    *r = { v[0], v[1], v[2], v[3] };
+    return true;
+}
+
+static bool LoadMenuLayout(const char* ini, HdMenuArt& art)
+{
+    int size[2];
+    if (!ReadInts(ini, "screen", "size", size, 2) || size[0] < 640 || size[1] < 480 || size[0] > 7680 || size[1] > 4320)
+        return false;
+    art.w = size[0]; art.h = size[1];
+    if (!ReadInts(ini, "text", "size", &art.textSize, 1)) return false;
+    GetPrivateProfileStringA("text", "font", "", art.face, sizeof(art.face), ini);
+    auto inside = [&](const RECT& r) {
+        return r.left >= 0 && r.top >= 0 && r.right <= art.w && r.bottom <= art.h && r.left < r.right && r.top < r.bottom;
+    };
+    if (ReadRect(ini, "label", "rect", &art.label) && !inside(art.label)) return false;
+    if (ReadRect(ini, "result", "rect", &art.result) && !inside(art.result)) return false;
+    if (ReadRect(ini, "enemyview", "to", &art.enemyView) &&
+        (!inside(art.enemyView) || !ReadInts(ini, "enemyview", "pins", art.enemyViewPins, 2))) return false;
+    art.controls.clear();
+    art.sliders.clear();
+    char section[16];
+    for (int i = 0; ; i++) {
+        int from[2];
+        HdControl c = {};
+        sprintf_s(section, "control%d", i);
+        if (!ReadRect(ini, section, "to", &c.to)) break;
+        if (!ReadInts(ini, section, "from", from, 2)) return false;
+        c.from = { from[0], from[1] };
+        if (!inside(c.to) || c.from.x < 0 || c.from.x > 639 || c.from.y < 0 || c.from.y > 479) return false;
+        art.controls.push_back(c);
+    }
+    for (int i = 0; ; i++) {
+        int from[3];
+        HdSlider s = {};
+        sprintf_s(section, "slider%d", i);
+        if (!ReadRect(ini, section, "to", &s.to)) break;
+        if (!ReadInts(ini, section, "from", from, 3) || !ReadInts(ini, section, "field", &s.field, 1)) return false;
+        s.fromX0 = from[0]; s.fromX1 = from[1]; s.fromY = from[2];
+        if (!inside(s.to) || s.fromX0 < 0 || s.fromX1 > 640 || s.fromX0 >= s.fromX1 || s.fromY < 0 || s.fromY > 479) return false;
+        if (s.field < 0xc8 || s.field > 0xdc || (s.field & 3)) return false;   // the panels' child windows
+        if (ReadRect(ini, section, "value", &s.value) && !inside(s.value)) return false;
+        art.sliders.push_back(s);
+    }
+    if (!art.sliders.empty() || art.enemyView.right) {
+        int center[2];
+        if (!ReadInts(ini, "thumb", "size", size, 2) || !ReadInts(ini, "thumb", "center", center, 2)) return false;
+        if (size[0] < 1 || size[1] < 1 || size[0] > 1024 || size[1] > 1024) return false;
+        art.thumbW = size[0]; art.thumbH = size[1];
+        art.thumbCenter = { center[0], center[1] };
+    }
+    return !art.controls.empty() || !art.sliders.empty();
+}
+
+// Checks every run, so that drawing a frame needs no tests.
+static bool ParseMenuAnim(HdMenuArt& art)
+{
+    const std::vector<uint16_t>& d = art.anim;
+    if (d.size() < 5 || memcmp(d.data(), "C2HA", 4) || d[2] != art.w || d[3] != art.h || d[4] > 8) return false;
+    size_t pos = 5;
+    art.animParts.clear();
+    for (int i = 0; i < d[4]; i++) {
+        if (d.size() - pos < 5) return false;
+        HdAnimPart part = { d[pos], d[pos + 1], d[pos + 2], d[pos + 3] };
+        const int count = d[pos + 4];
+        pos += 5;
+        if (!count || part.x + part.w > art.w || part.y + part.h > art.h) return false;
+        for (int f = 0; f < count; f++) {
+            if (d.size() - pos < 2) return false;
+            const size_t bytes = d[pos] | (size_t)d[pos + 1] << 16;
+            pos += 2;
+            if ((bytes & 1) || bytes / 2 > d.size() - pos) return false;
+            const size_t end = pos + bytes / 2;
+            part.frames.push_back(pos);
+            for (int y = 0; y < part.h; y++) {
+                if (pos >= end) return false;
+                int x = 0;
+                for (int runs = d[pos++]; runs > 0; runs--) {
+                    if (end - pos < 2) return false;
+                    const int skip = d[pos], len = d[pos + 1];
+                    pos += 2;
+                    x += skip + len;
+                    if (x > part.w || (size_t)len > end - pos) return false;
+                    pos += len;
+                }
+            }
+            if (pos != end) return false;
+        }
+        art.animParts.push_back(part);
+    }
+    return pos == d.size();
+}
+
+static bool LoadMenuAnim(const char* path, HdMenuArt& art)
+{
+    FILE* f = nullptr;
+    if (fopen_s(&f, path, "rb") || !f) return false;
+    fseek(f, 0, SEEK_END);
+    const long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    bool ok = size > 0 && !(size & 1) && size < 128 * 1024 * 1024;
+    if (ok) {
+        art.anim.resize(size / 2);
+        ok = fread(art.anim.data(), 1, size, f) == (size_t)size && ParseMenuAnim(art);
+    }
+    fclose(f);
+    if (!ok) { art.anim.clear(); art.animParts.clear(); }
+    return ok;
+}
+
+// The game's own choice of a frame (0x81edc0): 0 1 .. n-1 n-1 .. 1 0 0 1 ..
+static int AnimFrame(float time, int count)
+{
+    if (!(time >= 0) || time > 1e9f) return 0;
+    const int i = (int)time % (count * 2);
+    return i < count ? i : count * 2 - 1 - i;
+}
+
+static void DrawAnimPart(const HdMenuArt& art, const HdAnimPart& part, int frame, uint16_t* px, int pitch)
+{
+    const uint16_t* p = &art.anim[part.frames[frame]];
+    for (int y = 0; y < part.h; y++) {
+        uint16_t* row = px + (size_t)(part.y + y) * pitch + part.x;
+        for (int runs = *p++; runs > 0; runs--) {
+            row += p[0];
+            const int len = p[1];
+            memcpy(row, p + 2, len * 2);
+            row += len;
+            p += 2 + len;
+        }
+    }
+}
+
+// Loaded when the screen is first opened.
+static bool MenuArtReady(HdMenuArt& art)
+{
+    if (art.tried) return art.ready;
+    art.tried = true;
+    char dir[MAX_PATH], path[MAX_PATH];
+    sprintf_s(dir, "%s\\hd\\%s", g_modDir, art.dir);
+    sprintf_s(path, "%s\\layout.ini", dir);
+    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { Log("HD menu: no art pack in %s\n", dir); return false; }
+    if (!LoadMenuLayout(path, art)) { Log("HD menu: invalid %s\n", path); return false; }
+    sprintf_s(path, "%s\\normal.bmp", dir);
+    if (!LoadMenuBitmap(path, art.w, art.h, art.normal)) return false;
+    sprintf_s(path, "%s\\hover.bmp", dir);
+    if (!LoadMenuBitmap(path, art.w, art.h, art.hover)) return false;
+    if (art.thumbW) {
+        sprintf_s(path, "%s\\thumb.bmp", dir);
+        if (!ReadBitmap24(path, art.thumbW * 2, art.thumbH * 2, art.thumb, &art.thumbPitch)) return false;
+    }
+    // Without it the picture just stands still.
+    sprintf_s(path, "%s\\anim.bin", dir);
+    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES && !LoadMenuAnim(path, art)) Log("HD menu: invalid %s\n", path);
+    sprintf_s(path, "%s\\font.ttf", dir);
+    if (!AddFontResourceExA(path, FR_PRIVATE, nullptr)) Log("HD menu: font.ttf not loaded, using a system font\n");
+    Log("HD menu: %s art loaded (%dx%d, %d controls, %d sliders)\n", art.dir, art.w, art.h,
+        (int)art.controls.size(), (int)art.sliders.size());
+    return art.ready = true;
+}
+
+static bool IsControlsArt(const HdMenuArt& art) { return art.panelVt == &addr::VT_ControlsPanel; }
+static bool ControlsReady(const HdMenuArt& art);
+static void ControlsOpen();
+static int ControlsTab();
+static void ControlsDrawTab(uint16_t* px, int pitch);
+static void ControlsDrawKeys(const HdMenuArt& art, uint16_t* px, int pitch, POINT mouse);
+static bool ControlsHandleMessage(const HdMenuArt& art, UINT msg, WPARAM wp, LPARAM lp);
+
+// The panel opened from the main menu, without a message box over it, and its art
+// (null when the screen has not been redesigned).
+static uintptr_t CurrentMenuPanel(uintptr_t* mainMenu, HdMenuArt** art)
+{
+    *art = nullptr;
+    uintptr_t j = *(uintptr_t*)addr::G_Juego;
+    uintptr_t scr = j ? CurrentScreen(j) : 0;
+    *mainMenu = scr && *(uintptr_t*)scr == addr::VT_MainMenu ? scr : 0;
+    if (!*mainMenu) return 0;
+    uintptr_t panel = At<uintptr_t>(scr, addr::MM_Panel), windows = At<uintptr_t>(scr, 8);
+    if (!panel || (windows && At<uintptr_t>(windows, addr::MM_Popup))) return 0;
+    for (HdMenuArt& a : g_menuArts)
+        if (*(uintptr_t*)panel == *a.panelVt) *art = &a;
+    if (!*art) return 0;
+    const bool handled = (*art)->panelVt == &addr::VT_MainPanel ? !At<uint8_t>(panel, addr::MP_OtherLayout)
+                                                                : At<int>(panel, addr::OP_Owner) == 0;
+    return handled ? panel : 0;
+}
+
+static uintptr_t SliderObject(uintptr_t panel, int field)
+{
+    uintptr_t s = At<uintptr_t>(panel, field);
+    return s && *(uintptr_t*)s == addr::VT_Slider ? s : 0;
+}
+
+static int DraggedSlider(const HdMenuArt& art, uintptr_t panel)
+{
+    for (size_t i = 0; i < art.sliders.size(); i++) {
+        uintptr_t s = SliderObject(panel, art.sliders[i].field);
+        if (s && At<uint8_t>(s, addr::SL_Dragging)) return (int)i;
+    }
+    return -1;
+}
+
+// The same place on the screen in another display mode.
+static POINT ScalePoint(POINT p, int fromW, int fromH, int toW, int toH)
+{
+    return { (LONG)((p.x + 0.5) * toW / fromW), (LONG)((p.y + 0.5) * toH / fromH) };
+}
+
+static void MenuHdSetMode(int w, int h)
+{
+    void* video = *(void**)addr::G_Video;
+    if (!video) return;
+    VideoMode mode = {};
+    ((PFN_VideoMode)addr::GetScreenSize)(video, nullptr, &mode);
+    if (mode.w == w && mode.h == h) return;
+    const int oldW = mode.w, oldH = mode.h;
+    mode.w = w; mode.h = h; mode.bpp = 16;
+    // The mode change moves the mouse to the middle of the screen: put it back where
+    // it was. Under cnc-ddraw positions are in pixels of the current display mode.
+    POINT mouse;
+    const bool haveMouse = GetForegroundWindow() == g_gameWnd && GetPhysicalCursorPos(&mouse);
+    int r = ((PFN_VideoMode)addr::VideoSetMode)(video, nullptr, &mode);
+    if (haveMouse && oldW > 0 && oldH > 0) {
+        mouse = ScalePoint(mouse, oldW, oldH, w, h);
+        SetPhysicalCursorPos(mouse.x, mouse.y);
+    }
+    Log("HD menu: display %dx%d (%d)\n", w, h, r);
+}
+
+// After the logic update, before the frame is locked and drawn.
+static void MenuHdUpdate()
+{
+    if (!g_menuHdEnabled) return;
+    uintptr_t mainMenu;
+    HdMenuArt* art;
+    const bool active = CurrentMenuPanel(&mainMenu, &art) && MenuArtReady(*art) && (!IsControlsArt(*art) || ControlsReady(*art));
+    if (active) {
+        g_menuArt = art;
+        if (IsControlsArt(*art)) ControlsOpen();
+        MenuHdSetMode(art->w, art->h);
+    }
+    // Any other screen of the main menu is 640x480. Leaving the main menu altogether,
+    // the next screen has already set its own resolution.
+    else if (g_menuHdActive && mainMenu) MenuHdSetMode(640, 480);
+    g_menuHdActive = active;
+}
+
+static bool MenuHdMapPoint(int& x, int& y)
+{
+    if (!g_menuHdActive) return false;
+    uintptr_t mainMenu;
+    HdMenuArt* art;
+    uintptr_t panel = CurrentMenuPanel(&mainMenu, &art);
+    POINT p = kNoControl;
+    if (panel && art == g_menuArt) {
+        // A dragged pin follows the mouse wherever it goes.
+        int s = DraggedSlider(*art, panel);
+        if (s < 0) s = HdSliderAt(*art, x, y);
+        p = s >= 0 ? SliderToOriginal(art->sliders[s], x) : HdToOriginal(*art, x, y);
+    }
+    x = p.x; y = p.y;
+    return true;
+}
+
+// The game has no such option: its slider is handled here and kept in the mod's
+// settings. The pin goes to the side of the mouse, also while the button is held.
+static bool g_enemyViewDragged;
+
+static bool EnemyViewSlider(const HdMenuArt& art, UINT msg, LPARAM lp)
+{
+    const POINT at = { (short)LOWORD(lp), (short)HIWORD(lp) };
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) g_enemyViewDragged = PtInRect(&art.enemyView, at) != 0;
+    if (!g_enemyViewDragged || (msg != WM_LBUTTONDOWN && msg != WM_LBUTTONDBLCLK && msg != WM_MOUSEMOVE && msg != WM_LBUTTONUP)) return false;
+    const bool on = at.x < (art.enemyViewPins[0] + art.enemyViewPins[1]) / 2;
+    if (on != g_cfg.enemyView) {
+        g_cfg.enemyView = on;
+        char ini[MAX_PATH];
+        sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);
+        WritePrivateProfileStringA(MOD_NAME, "RightClickEnemyView", on ? "1" : "0", ini);
+    }
+    if (msg == WM_LBUTTONUP) g_enemyViewDragged = false;
+    return msg != WM_MOUSEMOVE;
+}
+
+static bool MenuHdHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (!g_menuHdActive || !(IsControlsArt(*g_menuArt) || g_menuArt->enemyView.right)) { g_enemyViewDragged = false; return false; }
+    uintptr_t mainMenu;
+    HdMenuArt* art;
+    if (!CurrentMenuPanel(&mainMenu, &art) || art != g_menuArt) return false;
+    return IsControlsArt(*art) ? ControlsHandleMessage(*art, msg, wp, lp) : EnemyViewSlider(*art, msg, lp);
+}
+
+// Coverage of a text, kept because the same few are drawn in every frame.
+static const std::vector<uint8_t>& TextMask(const HdMenuArt& art, const char* text, int w, int h)
+{
+    static std::map<std::string, std::vector<uint8_t>> cache;
+    char size[40];
+    sprintf_s(size, "|%d|%d|%d", w, h, art.textSize);
+    std::vector<uint8_t>& mask = cache[std::string(text) + size];
+    if (!mask.empty()) return mask;
+    mask.assign((size_t)w * h, 0);
+    BITMAPINFO bi = {};
+    bi.bmiHeader = { sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB };
+    void* bits = nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HFONT font = CreateFontA(-art.textSize, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                             CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, art.face);
+    if (dc && bmp && font) {
+        HGDIOBJ oldBmp = SelectObject(dc, bmp), oldFont = SelectObject(dc, font);
+        SetTextColor(dc, RGB(255, 255, 255));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextCharacterExtra(dc, 2);
+        const int len = (int)strlen(text);
+        SIZE extent = {};
+        GetTextExtentPoint32A(dc, text, len, &extent);
+        TextOutA(dc, (w - extent.cx) / 2, (h - extent.cy) / 2, text, len);
+        GdiFlush();
+        for (size_t i = 0; i < mask.size(); i++) mask[i] = (uint8_t)(((uint32_t*)bits)[i] & 0xFF);
+        SelectObject(dc, oldBmp); SelectObject(dc, oldFont);
+    }
+    if (font) DeleteObject(font);
+    if (bmp) DeleteObject(bmp);
+    if (dc) DeleteDC(dc);
+    return mask;
+}
+
+// r, g, b in 565 units.
+static inline uint16_t Blend565(uint16_t under, int r, int g, int b, int a)
+{
+    int cr, cg, cb;
+    Unpack565(under, cr, cg, cb);
+    return (uint16_t)((cr + (r - cr) * a / 255) << 11 | (cg + (g - cg) * a / 255) << 5 | (cb + (b - cb) * a / 255));
+}
+
+// Centred in the rectangle, with a small shadow.
+static void DrawMenuText(const HdMenuArt& art, uint16_t* px, int pitch, const RECT& r, const char* text)
+{
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    if (w <= 0 || h <= 0 || !text || !*text) return;
+    const std::vector<uint8_t>& mask = TextMask(art, text, w, h);
+    for (int shadow = 1; shadow >= 0; shadow--) {
+        const int o = shadow * 2;
+        for (int y = 0; y < h - o; y++) {
+            uint16_t* row = px + (size_t)(r.top + y + o) * pitch + r.left + o;
+            for (int x = 0; x < w - o; x++) {
+                int a = mask[(size_t)y * w + x];
+                if (a) row[x] = shadow ? Blend565(row[x], 1, 2, 1, a * 3 / 4) : Blend565(row[x], 28, 56, 25, a);
+            }
+        }
+    }
+}
+
+static void DrawModeLabel(const HdMenuArt& art, uint16_t* px, int pitch, int mode)
+{
+    const int mw = ModeW(mode), mh = ModeH(mode);
+    int g = mw, b = mh;
+    while (b) { int t = g % b; g = b; b = t; }
+    char text[64];
+    sprintf_s(text, "%dx%d  (%d:%d)", mw, mh, mw / g, mh / g);
+    DrawMenuText(art, px, pitch, art.label, text);
+}
+
+// A picture of a 24-bit bottom-up sheet, given by its top left pixel, with its coverage
+// some pixels to the right.
+static void DrawSprite(const HdMenuArt& art, uint16_t* px, int pitch, const uint8_t* src, int srcPitch, int coverage,
+                       int w, int h, int x0, int y0)
+{
+    for (int y = 0; y < h; y++, src -= srcPitch) {
+        if (y0 + y < 0 || y0 + y >= art.h) continue;
+        uint16_t* row = px + (size_t)(y0 + y) * pitch;
+        for (int x = 0; x < w; x++) {
+            const uint8_t* c = src + x * 3;
+            const int a = c[coverage * 3], dx = x0 + x;
+            if (a && dx >= 0 && dx < art.w) row[dx] = Blend565(row[dx], c[2] >> 3, c[1] >> 2, c[0] >> 3, a);
+        }
+    }
+}
+
+static void DrawThumb(const HdMenuArt& art, uint16_t* px, int pitch, int cx, int cy, bool hot)
+{
+    const uint8_t* src = &art.thumb[(size_t)(art.thumbH * (hot ? 1 : 2) - 1) * art.thumbPitch];
+    DrawSprite(art, px, pitch, src, art.thumbPitch, art.thumbW, art.thumbW, art.thumbH, cx - art.thumbCenter.x, cy - art.thumbCenter.y);
+}
+
+static const char* SliderText(uintptr_t slider, int index)
+{
+    const char** texts = At<const char**>(slider, addr::SL_Texts);
+    return texts && index >= 0 && index < At<int>(slider, addr::SL_TextCount) ? texts[index] : nullptr;
+}
+
+// Covers what the game drew in the 640x480 corner with the finished screen.
+static void MenuHdComposite(void* canvas)
+{
+    if (!g_menuHdActive || !canvas) return;
+    uintptr_t mainMenu, surf = *(uintptr_t*)canvas;
+    HdMenuArt* current;
+    uintptr_t panel = CurrentMenuPanel(&mainMenu, &current);
+    if (!panel || current != g_menuArt) return;
+    const HdMenuArt& art = *current;
+    if (!surf || At<int>(surf, 0x10) != art.w || At<int>(surf, 0x14) != art.h) return;
+    // The game's own cursor position may be the translated one: ask Windows.
+    POINT mouse = { -1, -1 };
+    if ((*(BOOL(WINAPI**)(POINT*))addr::IAT_GetCursorPos)(&mouse) && g_gameWnd) ScreenToClient(g_gameWnd, &mouse);
+    int pitch;
+    uint16_t* px = LockSurface(surf, &pitch);
+    if (!px) return;
+    for (int y = 0; y < art.h; y++) memcpy(px + (size_t)y * pitch, &art.normal[(size_t)y * art.w], art.w * 2);
+    const uintptr_t anim = art.animParts.empty() ? 0 : At<uintptr_t>(mainMenu, addr::MM_Anim);
+    if (anim && At<uint8_t>(anim, 0) && At<uint32_t>(anim, addr::AN_PartCount) == art.animParts.size()) {
+        const uintptr_t parts = At<uintptr_t>(anim, addr::AN_Parts);
+        for (size_t i = 0; i < art.animParts.size(); i++) {
+            const HdAnimPart& part = art.animParts[i];
+            const float time = At<float>(parts + i * addr::AN_PartSize, addr::AN_Time);
+            DrawAnimPart(art, part, AnimFrame(time, (int)part.frames.size()), px, pitch);
+        }
+    }
+    const bool controls = IsControlsArt(art);
+    if (controls) ControlsDrawTab(px, pitch);
+    const bool blocked = MenuBlocksGame();
+    const int dragged = DraggedSlider(art, panel);
+    int hot = blocked || dragged >= 0 ? -1 : HdControlAt(art, mouse.x, mouse.y);
+    if (hot >= 0 && !(controls && hot == ControlsTab())) {
+        RECT r = art.controls[hot].to;
+        InflateRect(&r, kHighlightMargin, kHighlightMargin);
+        const RECT screen = { 0, 0, art.w, art.h };
+        IntersectRect(&r, &r, &screen);
+        // Only what the highlight changes: the background around it may be moving.
+        for (int y = r.top; y < r.bottom; y++) {
+            const uint16_t* from = &art.hover[(size_t)y * art.w], *plain = &art.normal[(size_t)y * art.w];
+            for (int x = r.left; x < r.right; x++)
+                if (from[x] != plain[x]) px[(size_t)y * pitch + x] = from[x];
+        }
+    }
+    if (controls) ControlsDrawKeys(art, px, pitch, blocked ? POINT{ -1, -1 } : mouse);
+    if (art.label.right) DrawModeLabel(art, px, pitch, At<int>(panel, addr::OP_Mode));
+    if (art.result.right) {
+        // The game takes this text from the same list as the performance slider's.
+        uintptr_t perf = SliderObject(panel, addr::GP_Performance);
+        if (perf) DrawMenuText(art, px, pitch, art.result, SliderText(perf, At<int>(*(uintptr_t*)addr::G_Juego, addr::J_PerfResult) - 1));
+    }
+    const int hotSlider = blocked ? -1 : dragged >= 0 ? dragged : HdSliderAt(art, mouse.x, mouse.y);
+    for (size_t i = 0; i < art.sliders.size(); i++) {
+        const HdSlider& s = art.sliders[i];
+        uintptr_t obj = SliderObject(panel, s.field);
+        if (!obj) continue;
+        const int lo = At<int>(obj, addr::SL_Min), hi = At<int>(obj, addr::SL_Max), v = At<int>(obj, addr::SL_Value);
+        double ox = s.fromX0 + At<int>(obj, addr::SL_PinStart);
+        if (hi > lo) ox += (double)At<int>(obj, addr::SL_PinTravel) * (v - lo) / (hi - lo);
+        DrawThumb(art, px, pitch, SliderFromOriginal(s, ox), (s.to.top + s.to.bottom) / 2, (int)i == hotSlider);
+        if (s.value.right) DrawMenuText(art, px, pitch, s.value, SliderText(obj, v));
+    }
+    if (art.enemyView.right)
+        DrawThumb(art, px, pitch, art.enemyViewPins[g_cfg.enemyView ? 0 : 1], (art.enemyView.top + art.enemyView.bottom) / 2,
+                  g_enemyViewDragged || (!blocked && dragged < 0 && PtInRect(&art.enemyView, mouse)));
+    UnlockSurface(surf);
+    if (!blocked) DrawRealCursor(canvas);
+}

@@ -143,10 +143,12 @@ static void MenuInit()
     }
 }
 
-// The keys are not in the ini: the game's key mapping file tells which are in use.
-static void MenuReadKeys()
+// Options that also change outside this menu. The keys are not in the ini: the game's
+// key mapping file tells which are in use.
+static void MenuReadShared()
 {
     for (auto& o : g_menu.opts) {
+        if (!strcmp(o.key, "RightClickEnemyView")) o.cur = g_cfg.enemyView ? 0 : 1;
         if (strcmp(o.key, "Keys")) continue;
         const int now = CurrentKeys();
         o.choices.resize(PresetCount);
@@ -191,9 +193,10 @@ static void MenuChange(int optIndex, int delta)
     int n = (int)o.choices.size();
     o.cur = ((o.cur + delta) % n + n) % n;
     if (!strcmp(o.key, "Keys")) {
+        ControlsSave();      // the redesigned Configure Controls, if open, loads the keys again
         const bool ok = UseKeys(o.cur);
         Log("settings menu: Keys=%s %s\n", o.choices[o.cur].text.c_str(), ok ? "ok" : "failed");
-        MenuReadKeys();
+        MenuReadShared();
         g_menu.dirty = true;
         return;
     }
@@ -444,7 +447,7 @@ static void MenuOpen(bool open)
     if (open == g_menu.open) return;
     MenuInit();
     g_menu.open = open;
-    if (open) { MenuReadKeys(); MenuSetTab(g_menu.tab); g_menu.dirty = true; }
+    if (open) { MenuReadShared(); MenuSetTab(g_menu.tab); g_menu.dirty = true; }
     else g_menu.releaseWait = true;
     Log("settings menu %s\n", open ? "opened" : "closed");
 }

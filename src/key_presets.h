@@ -209,14 +209,20 @@ static int CurrentKeys()
 
 static bool HaveOwnKeys() { KeyMap m; return ReadKeyMap(OwnKeysPath(), m); }
 
+// Before a preset replaces them.
+static bool KeepOwnKeys()
+{
+    KeyMap now;
+    return CurrentKeys() != PresetCount || (ReadKeyMap(KeyMapPath(), now) && WriteTextFile(OwnKeysPath(), KeyMapText(now)));
+}
+
 // Writes a preset (PresetCount = the player's own keys) and lets the game load it.
 static bool UseKeys(int preset)
 {
-    KeyMap m, now;
+    KeyMap m;
     if (preset == PresetCount ? !ReadKeyMap(OwnKeysPath(), m) : !GameDefaultKeys(m)) return false;
     if (preset != PresetCount) m = MakePreset(m, preset);
-    if (CurrentKeys() == PresetCount && (!ReadKeyMap(KeyMapPath(), now) || !WriteTextFile(OwnKeysPath(), KeyMapText(now)))) return false;
-    if (!WriteTextFile(KeyMapPath(), KeyMapText(m))) return false;
+    if (!KeepOwnKeys() || !WriteTextFile(KeyMapPath(), KeyMapText(m))) return false;
     ((void (__fastcall*)(void*, void*))0x793760)(*(void**)0xbcbad4, nullptr);
     return true;
 }
@@ -268,8 +274,11 @@ static void __fastcall Hook_KeysLoad(void* panel, void* edx, int useDefaults)
     if (!WriteTextFile(path, text)) Log("keys: could not restore %s\n", path.c_str());
 }
 
+static bool ControlsSave();      // controls_hd.h
+
 static void __fastcall Hook_KeysSave(void* panel, void* edx)
 {
+    if (ControlsSave()) return;
     ((PFN_KeysSave)kKeysSave)(panel, edx);
     KeyMap after;
     if (g_keysReal.lines.empty() || !ReadKeyMap(KeyMapPath(), after)) return;

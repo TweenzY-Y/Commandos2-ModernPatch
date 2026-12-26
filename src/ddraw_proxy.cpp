@@ -680,6 +680,11 @@ static void MenuPoll();
 static bool MenuBlocksGame();
 static void MenuDraw(void* canvas);
 static void PauseComposite(void* canvas);
+static bool g_menuHdActive;            // redesigned menu screens, see menu_hd.h
+static void MenuHdUpdate();
+static void MenuHdComposite(void* canvas);
+static bool MenuHdMapPoint(int& x, int& y);
+static bool MenuHdHandleMessage(UINT msg, WPARAM wp, LPARAM lp);
 
 // After the logic update of every loop iteration.
 // debug: frame interval statistics (ms buckets)
@@ -707,6 +712,7 @@ static void __fastcall Hook_Update(void* self, void* edx)
     if (!MenuBlocksGame()) Game_Update(self, edx);
     LoadScreenRestoreMode();
     PauseUpdate();
+    MenuHdUpdate();
 
     uintptr_t mision = *(uintptr_t*)addr::G_Mision;
     if (mision != g_lastMission) { ResetCams(); g_lastMission = mision; }
@@ -763,7 +769,7 @@ static void DumpBmp(const char* name, const uint16_t* src, int w, int h, int pit
 static void __fastcall Hook_Frame(void* self, void* edx, void* canvas)
 {
     NoteFrameSurface(canvas);
-    if (!g_inGame && !g_inMenu) { Game_Frame(self, edx, canvas); PauseComposite(canvas); MenuDraw(canvas); return; }
+    if (!g_inGame && !g_inMenu) { Game_Frame(self, edx, canvas); PauseComposite(canvas); MenuHdComposite(canvas); MenuDraw(canvas); return; }
     uintptr_t juego = (uintptr_t)self;
     uint8_t limited = At<uint8_t>(juego, addr::J_FpsLimited);
     At<uint8_t>(juego, addr::J_FpsLimited) = 0;   // we do the pacing
@@ -771,6 +777,7 @@ static void __fastcall Hook_Frame(void* self, void* edx, void* canvas)
     g_interpolating = true;
     Game_Frame(self, edx, canvas);
     PauseComposite(canvas);
+    MenuHdComposite(canvas);
     MenuDraw(canvas);
     g_interpolating = false;
     At<uint8_t>(juego, addr::J_FpsLimited) = limited;
@@ -1662,6 +1669,7 @@ static void DrawFrameExtra(uintptr_t juego, uintptr_t wm, float alpha)
     g_inExtraFrame = 1;
     Game_Frame((void*)juego, nullptr, canvas);
     PauseComposite(canvas);
+    MenuHdComposite(canvas);
     MenuDraw(canvas);
     g_inExtraFrame = 0;
     g_interpolating = false;
@@ -1849,6 +1857,7 @@ static void EnemyViewMouse(UINT msg, WPARAM wp, LPARAM lp);
 static LRESULT CALLBACK PauseWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (MenuHandleMessage(msg, wp, lp)) return 0;   // settings menu
+    if (MenuHdHandleMessage(msg, wp, lp)) return 0;     // redesigned menu screens
     EnemyViewMouse(msg, wp, lp);
     if (g_pauseScaleActive && g_pauseDW > 0 && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEWHEEL) {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
@@ -1859,7 +1868,7 @@ static LRESULT CALLBACK PauseWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         lp = MAKELPARAM(x, y);
     } else if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEWHEEL) {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-        if (UiMapPoint(x, y)) lp = MAKELPARAM(x, y);   // enlarged interface
+        if (MenuHdMapPoint(x, y) || UiMapPoint(x, y)) lp = MAKELPARAM(x, y);   // redesigned menu / enlarged interface
     }
     return CallWindowProcA(g_origWndProc, h, msg, wp, lp);
 }
@@ -1912,7 +1921,7 @@ static void __fastcall Hook_MenuLayoutScreenSize(void* self, void* edx, int* out
 {
     ((PFN_GetScreenSize)addr::GetScreenSize)(self, edx, out);
     const bool force = g_forceMenuSize || (g_gog && PauseMenuIsCurrent());
-    if (g_cfg.pauseScale && force) { out[0] = 640; out[1] = 480; }
+    if ((g_cfg.pauseScale && force) || g_menuHdActive) { out[0] = 640; out[1] = 480; }
 }
 static void __fastcall Hook_PauseLayout(void* self, void* edx)
 {
@@ -2120,6 +2129,7 @@ static bool MenuBlocksGame();
 static void __fastcall Hook_DrawCursor(void* cur, void* edx, void* canvas)
 {
     if (MenuBlocksGame()) return;   // settings menu: it draws its own arrow
+    if (g_menuHdActive) return;     // drawn over the finished screen by MenuHdComposite
     if (!g_pauseScaleActive && UiCursorMapped()) {
         // Enlarged interface: the game's cursor position is mapped into the original
         // interface area; draw the arrow at the real position.
@@ -2239,7 +2249,7 @@ static BOOL WINAPI Hook_GetCursorPos(POINT* p)
     BOOL r = (*(BOOL(WINAPI**)(POINT*))addr::IAT_GetCursorPos)(p);
     if (r && p && !g_pauseScaleActive) {
         int x = p->x, y = p->y;
-        if (UiMapPoint(x, y)) { p->x = x; p->y = y; }
+        if (MenuHdMapPoint(x, y) || UiMapPoint(x, y)) { p->x = x; p->y = y; }
     }
     if (r && p && g_pauseScaleActive && g_pauseDW > 0) {
         int x = (int)((p->x - g_pauseDX) / g_pauseSX);
@@ -4598,6 +4608,8 @@ static void UseGogAddresses()
 }
 
 #include "key_presets.h"
+#include "menu_hd.h"
+#include "controls_hd.h"
 #include "settings_menu.h"
 
 static void Init()
@@ -4658,6 +4670,12 @@ static void Init()
     }
     if (g_cfg.hdMenus) PatchHDMenus();
     if (g_cfg.hdMenus && g_cfg.pauseScale) PatchScaledPauseOnce();
+    if (g_cfg.hdMenus && g_cfg.cnc && !g_gog) {
+        char ini[MAX_PATH];
+        sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);
+        g_menuHdEnabled = GetPrivateProfileIntA(MOD_NAME, "HDMenuArt", 1, ini) != 0;
+        if (g_menuHdEnabled) PatchScaledPauseOnce();   // shares its layout and mouse hooks
+    }
     // Load the DirectDraw backend now, so cnc-ddraw can install its input
     // hooks before the game creates its DirectInput devices.
     LoadRealDDraw();
