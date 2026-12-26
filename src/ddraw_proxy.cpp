@@ -3016,6 +3016,35 @@ static void PatchInventoryDoubleClick()
 }
 
 // ---------------------------------------------------------------------------
+// Game bug: crash while drawing a polygon outline. The outline
+// routine (0x81b340) allocates three row buffers of width + 2 bytes, but its
+// neighbour scan (at 0x81b5dd) reads index width + 2. The byte past the end is
+// usually other heap data; when a buffer ends at the end of a memory page it is
+// an access violation. The buffers are allocated with spare zero bytes.
+// ---------------------------------------------------------------------------
+namespace addr {
+    static uintptr_t GameAlloc = 0x8dced0;   // operator new, cdecl(size)
+    static uintptr_t Sites_PolygonRowAlloc[3] = { 0x81b3b9, 0x81b3c3, 0x81b3cb };
+}
+constexpr size_t PolygonRowSlack = 4;
+typedef void*(__cdecl* PFN_Alloc)(size_t size);
+
+static void* __cdecl Alloc_PolygonRow(size_t size)
+{
+    uint8_t* p = (uint8_t*)((PFN_Alloc)addr::GameAlloc)(size + PolygonRowSlack);
+    if (p) memset(p + size, 0, PolygonRowSlack);
+    return p;
+}
+
+static void PatchPolygonRowOverread()
+{
+    int ok = 0;
+    for (uintptr_t site : addr::Sites_PolygonRowAlloc)
+        ok += PatchBranch(site, addr::GameAlloc, (void*)&Alloc_PolygonRow) ? 1 : 0;
+    Log("polygon outline overread fix: %d/3\n", ok);
+}
+
+// ---------------------------------------------------------------------------
 // Game bug: after an incorrect key on the Missions screen no mission can be started.
 // The game remembers the last key entered in KEYED MISSION and tries it on every start
 // (0x7c36a0), but an emptied field does not replace it (0x885d40). An incorrect key is
@@ -3052,35 +3081,6 @@ static void PatchIncorrectKey()
 {
     bool ok = PatchBranch(addr::Site_IncorrectKey, addr::OpenMessage, (void*)&Hook_IncorrectKey);
     Log("incorrect mission key fix: %s\n", ok ? "ok" : "FAILED");
-}
-
-// ---------------------------------------------------------------------------
-// Game bug: crash while drawing a polygon outline. The outline
-// routine (0x81b340) allocates three row buffers of width + 2 bytes, but its
-// neighbour scan (at 0x81b5dd) reads index width + 2. The byte past the end is
-// usually other heap data; when a buffer ends at the end of a memory page it is
-// an access violation. The buffers are allocated with spare zero bytes.
-// ---------------------------------------------------------------------------
-namespace addr {
-    static uintptr_t GameAlloc = 0x8dced0;   // operator new, cdecl(size)
-    static uintptr_t Sites_PolygonRowAlloc[3] = { 0x81b3b9, 0x81b3c3, 0x81b3cb };
-}
-constexpr size_t PolygonRowSlack = 4;
-typedef void*(__cdecl* PFN_Alloc)(size_t size);
-
-static void* __cdecl Alloc_PolygonRow(size_t size)
-{
-    uint8_t* p = (uint8_t*)((PFN_Alloc)addr::GameAlloc)(size + PolygonRowSlack);
-    if (p) memset(p + size, 0, PolygonRowSlack);
-    return p;
-}
-
-static void PatchPolygonRowOverread()
-{
-    int ok = 0;
-    for (uintptr_t site : addr::Sites_PolygonRowAlloc)
-        ok += PatchBranch(site, addr::GameAlloc, (void*)&Alloc_PolygonRow) ? 1 : 0;
-    Log("polygon outline overread fix: %d/3\n", ok);
 }
 
 // ---------------------------------------------------------------------------
@@ -4462,8 +4462,8 @@ static void Init()
     PatchCursorBeyondDesktop();
     PatchCheats();
     PatchInventoryDoubleClick();   // game bug fix
-    if (!g_gog) PatchIncorrectKey();   // game bug fix
     PatchPolygonRowOverread();     // game bug fix
+    if (!g_gog) PatchIncorrectKey();   // game bug fix
     PatchEffectRowOverread();      // game bug fix
     if (!g_gog) {
         char ini[MAX_PATH];
