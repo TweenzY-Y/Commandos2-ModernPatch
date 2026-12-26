@@ -499,7 +499,8 @@ static int ScrollFirstAt(const HdMenuArt& art, uintptr_t list, int y)
     return (int)floor((double)(y - start) * ListScrollMax(list) / travel + 0.5);
 }
 
-static bool ScrollShown(const HdMenuArt& art, uintptr_t list) { return art.scroll.right && ListScrollMax(list) > 0; }
+// The bar is always there, but locked while every row fits.
+static bool ScrollUsable(const HdMenuArt& art, uintptr_t list) { return art.scroll.right && ListScrollMax(list) > 0; }
 
 // -1 and 1: above and below the pin, 0: on it, -2 and 2: the arrows.
 static int ScrollPartAt(const HdMenuArt& art, uintptr_t list, int y)
@@ -586,7 +587,7 @@ static bool MenuHdMapPoint(int& x, int& y)
     POINT p = kNoControl;
     const uintptr_t popup = panel ? CurrentPopup(mainMenu, panel) : 0;
     const uintptr_t list = panel && art == g_menuArt && PtInRect(&art->list, POINT{ x, y }) ? ListObject(panel) : 0;
-    const bool bar = list && ScrollShown(*art, list) && PtInRect(&art->scroll, POINT{ x, y });
+    const bool bar = list && PtInRect(&art->scroll, POINT{ x, y });
     if (popup) p = PopupToOriginal(*art, popup, x, y);
     else if (panel && PanelAsking(panel)) {}
     else if (bar) {}
@@ -628,16 +629,16 @@ static int g_scrollGrab;    // from the pin's centre to where it was taken
 static bool ListScrollMessage(const HdMenuArt& art, uintptr_t list, UINT msg, WPARAM wp, LPARAM lp)
 {
     // The game keeps the row being typed in view.
-    const bool shown = ScrollShown(art, list) && !At<uintptr_t>(list, addr::LS_Editing);
+    const bool usable = ScrollUsable(art, list) && !At<uintptr_t>(list, addr::LS_Editing);
     const int first = At<int>(list, addr::LS_First);
     const POINT at = { (short)LOWORD(lp), (short)HIWORD(lp) };
     switch (msg) {
     case WM_MOUSEWHEEL:
-        if (shown && !g_scrollDragged) ListScrollTo(list, first + ((short)HIWORD(wp) > 0 ? -1 : 1));
+        if (usable && !g_scrollDragged) ListScrollTo(list, first + ((short)HIWORD(wp) > 0 ? -1 : 1));
         return true;
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: {
         g_scrollDragged = false;
-        g_scrollPressed = shown && PtInRect(&art.scroll, at);
+        g_scrollPressed = usable && PtInRect(&art.scroll, at);
         if (!g_scrollPressed) return false;
         const int part = ScrollPartAt(art, list, at.y);
         g_scrollDragged = part == 0;
@@ -647,7 +648,7 @@ static bool ListScrollMessage(const HdMenuArt& art, uintptr_t list, UINT msg, WP
     }
     case WM_MOUSEMOVE:
         if (!(wp & MK_LBUTTON)) g_scrollPressed = g_scrollDragged = false;
-        if (g_scrollDragged && shown) ListScrollTo(list, ScrollFirstAt(art, list, at.y - g_scrollGrab));
+        if (g_scrollDragged && usable) ListScrollTo(list, ScrollFirstAt(art, list, at.y - g_scrollGrab));
         return false;
     case WM_LBUTTONUP: {
         // Letting go over the names must not choose one.
@@ -769,14 +770,14 @@ static void DrawModeLabel(const HdMenuArt& art, uint16_t* px, int pitch, int mod
 // A picture of a 24-bit bottom-up sheet, given by its top left pixel, with its coverage
 // some pixels to the right.
 static void DrawSprite(const HdMenuArt& art, uint16_t* px, int pitch, const uint8_t* src, int srcPitch, int coverage,
-                       int w, int h, int x0, int y0)
+                       int w, int h, int x0, int y0, int percent = 100)
 {
     for (int y = 0; y < h; y++, src -= srcPitch) {
         if (y0 + y < 0 || y0 + y >= art.h) continue;
         uint16_t* row = px + (size_t)(y0 + y) * pitch;
         for (int x = 0; x < w; x++) {
             const uint8_t* c = src + x * 3;
-            const int a = c[coverage * 3], dx = x0 + x;
+            const int a = c[coverage * 3] * percent / 100, dx = x0 + x;
             if (a && dx >= 0 && dx < art.w) row[dx] = Blend565(row[dx], c[2] >> 3, c[1] >> 2, c[0] >> 3, a);
         }
     }
@@ -831,12 +832,14 @@ static int TextEnd(const HdMenuArt& art, const char* text, int w, int h)
 static void DrawScrollBar(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t list, POINT mouse)
 {
     const int w = art.scroll.right - art.scroll.left, h = art.scroll.bottom - art.scroll.top;
+    const bool usable = ScrollUsable(art, list);
     auto draw = [&](bool hot, int y, int height) {
         const uint8_t* src = &art.bar[(size_t)((hot ? h : h * 2) - 1 - y) * art.barPitch];
-        DrawSprite(art, px, pitch, src, art.barPitch, w, w, height, art.scroll.left, art.scroll.top + y);
+        DrawSprite(art, px, pitch, src, art.barPitch, w, w, height, art.scroll.left, art.scroll.top + y, usable ? 100 : 35);
     };
     const int part = PtInRect(&art.scroll, mouse) ? ScrollPartAt(art, list, mouse.y) : 1;
     draw(false, 0, h);
+    if (!usable) return;
     if (!g_scrollDragged && abs(part) == 2) draw(true, part < 0 ? 0 : h - w, w);
     DrawThumb(art, px, pitch, (art.scroll.left + art.scroll.right) / 2, ScrollPinY(art, list), g_scrollDragged || part == 0);
 }
@@ -848,8 +851,7 @@ static void DrawPlayers(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t
     const int rows = At<int>(list, addr::LS_Rows), first = At<int>(list, addr::LS_First), selected = At<int>(list, addr::LS_Selected);
     const uintptr_t nodes = list + addr::LS_Nodes, editing = At<uintptr_t>(list, addr::LS_Editing);
     const int height = art.list.bottom - art.list.top;
-    const bool scroll = ScrollShown(art, list);
-    const int narrower = scroll ? art.scroll.right - art.scroll.left : 0, numbers = art.listNumber - narrower;
+    const int narrower = art.scroll.right - art.scroll.left, numbers = art.listNumber - narrower;
     int i = 0;
     for (uintptr_t n = At<uintptr_t>(nodes, 4); n && n != nodes && i < first + rows; n = At<uintptr_t>(n, 4), i++) {
         const uintptr_t item = At<uintptr_t>(n, 8);
@@ -877,7 +879,7 @@ static void DrawPlayers(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_t
         for (int y = y0; y < y0 + 3; y++)
             for (int x = x0; x < (std::min)(x0 + art.textSize / 2, numbers); x++) px[(size_t)y * pitch + x] = ink == InkDark ? 3 << 11 | 5 << 5 | 1 : 0xFFFF;
     }
-    if (scroll) DrawScrollBar(art, px, pitch, list, mouse);
+    if (art.scroll.right) DrawScrollBar(art, px, pitch, list, mouse);
 }
 
 static void DrawPopup(const HdMenuArt& screen, uint16_t* px, int pitch, uintptr_t popup, POINT mouse)

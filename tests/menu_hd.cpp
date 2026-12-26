@@ -102,13 +102,13 @@ int main(int argc, char** argv)
         p = ListToOriginal(pl, w, 249 + row * 54 + y);
         CHECK(p.x > 173 && p.x < 465 && (p.y - 106) / 22 == row);
     }
-    // Scrolling: nothing to do while everything fits; then the bar, its arrows and the wheel.
+    // Scrolling: nothing to do while everything fits; then the pin, the arrows and the wheel.
     At<int>(w, addr::LS_Count) = 10;
-    CHECK(!ScrollShown(pl, w));
+    CHECK(!ScrollUsable(pl, w));
     ListScrollMessage(pl, w, WM_MOUSEWHEEL, MAKEWPARAM(0, -120), 0);
     CHECK(At<int>(w, addr::LS_First) == 0 && !ListScrollMessage(pl, w, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(1258, 260)));
     At<int>(w, addr::LS_Count) = 34;
-    CHECK(ScrollShown(pl, w));
+    CHECK(ScrollUsable(pl, w));
     for (int f = 0; f <= 24; f++) {
         ListScrollTo(w, f);
         CHECK(ScrollFirstAt(pl, w, ScrollPinY(pl, w)) == f && ScrollPartAt(pl, w, ScrollPinY(pl, w)) == 0);
