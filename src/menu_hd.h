@@ -3,10 +3,12 @@
 // game's own 640x480 drawing. The game keeps laying out and handling its original
 // controls: the mouse is translated from the new controls to the old ones.
 //
-// Pack: <game>\Commandos2-ModernPatch\hd\{main,options,sound,game,controls}\
+// Pack: <game>\Commandos2-ModernPatch\hd\{main,options,sound,game,controls,players,confirm}\
 //   normal.bmp, hover.bmp   the whole screen, with no / every control highlighted
 //   thumb.bmp               slider pin: colour | coverage, normal over highlighted
 //   anim.bin                main menu: the frames of the two swaying palms
+//   row.bmp, bar.bmp        players: strip behind the selected row; scroll bar, plain over
+//                           highlighted, colour | coverage
 //   font.ttf                font of the texts that change
 //   layout.ini              where the controls are now (to) and were (from)
 // The pack is made from the player's own game files and is not part of the patch.
