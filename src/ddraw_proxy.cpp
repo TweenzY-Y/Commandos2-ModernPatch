@@ -3125,6 +3125,37 @@ static void PatchEffectRowOverread()
 }
 
 // ---------------------------------------------------------------------------
+// Key mapping (MAPEADOINPUT.MSB): each key keeps a fixed list of the 20 actions
+// that use it, and loading (Steam 0x7a5dc5) does not check the limit. ALT is
+// already in 19, so a few more ALT combinations overwrite the next keys and crash
+// the game. The list is only searched for actions whose last key was pressed, so
+// the other keys of a combination do not need to be listed.
+// ---------------------------------------------------------------------------
+static uintptr_t g_keyListAdd = 0x7a5f17, g_keyListSkip = 0x7a5f4c;
+// eax = key, [esp+0x24] = its position in the combination, [esp+0x2c] = number of keys
+__declspec(naked) static void Stub_KeyListAdd()
+{
+    __asm {
+        mov ecx, dword ptr [esp + 0x24]
+        inc ecx
+        cmp ecx, dword ptr [esp + 0x2c]
+        jne skip_
+        mov ecx, dword ptr [esp + 0x14]
+        imul eax, eax, 0x68
+        jmp dword ptr [g_keyListAdd]
+    skip_:
+        jmp dword ptr [g_keyListSkip]
+    }
+}
+
+static void PatchKeyListOverflow()
+{
+    static const uint8_t code[] = { 0x8B, 0x4C, 0x24, 0x14, 0x6B, 0xC0, 0x68, 0x8B, 0x7C, 0x08, 0x18 };
+    const bool ok = PatchJmp(0x7a5f10, code, sizeof(code), (void*)&Stub_KeyListAdd);
+    Log("key combination limit fix: %s\n", ok ? "ok" : "failed");
+}
+
+// ---------------------------------------------------------------------------
 // Interface scaling (UIScale). The mission's windows are a flat list under the
 // root window (V_CVentana, vtable 0xAF2E94, draw = vtbl[2] drawing the children):
 // the world viewer covering the screen, plus small interface windows at native
@@ -4425,6 +4456,7 @@ static void Init()
     PatchInventoryDoubleClick();   // game bug fix
     PatchPolygonRowOverread();     // game bug fix
     PatchEffectRowOverread();      // game bug fix
+    if (!g_gog) PatchKeyListOverflow();   // game bug fix
     if (!g_gog) {
         char ini[MAX_PATH];
         sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);

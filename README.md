@@ -53,6 +53,7 @@ It also fixes several bugs of the original game at modern resolutions.
 - Holes and smeared areas in the map when zoomed out at high resolutions.
 - Rare crashes during missions, for example when an alarm goes off (the game read past
   the end of its own buffers).
+- Crash with a key mapping that has many ALT combinations (Steam version).
 - Quick repeated clicks in the inventory were ignored (picking up and dropping an item).
 - The cheat password changed in the Steam version: both `PYROFOREVER` and the classic
   `GONZOANDJON` work, or enable cheats with `Cheats=1`.

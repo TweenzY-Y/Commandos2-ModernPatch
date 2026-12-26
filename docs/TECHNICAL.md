@@ -421,6 +421,15 @@ above it at row pointer − row size. For row 0 that is memory before the image,
 value is used as a table index. The patch gives row 0 a copy of itself preceded by a
 row of zeros (row pointer load at `0x80a79a`, GOG `0x90c537`).
 
+### Game bug: crash with many key combinations
+
+The key mapping (`MAPEADOINPUT.MSB`, loaded by `0x7a5c50`) keeps for every key a fixed
+list of 20 actions that use it (key record of 0x68 bytes: count at `+0x14`, list at
+`+0x18`), and `0x7a5f10` appends without checking the limit. ALT is already in 19 of the
+default mapping's entries, so two more ALT combinations overwrite the next key and crash
+the game. The list is only searched for actions whose last key was pressed, so the patch
+lists a combination under its last key only. Steam version.
+
 ### Game bug: quick clicks ignored in the inventory
 
 The game detects double clicks itself (`0x7967b0`): a left click within the Windows
