@@ -86,6 +86,8 @@ static void MenuInit()
             "move to other keys, shown on their buttons. Your own keys are kept.", 0, false,
             { { "0", "Original" }, { "1", "WASD" }, { "2", "ESDF" } });
     MenuAdd("Cheats", "Cheat keys", "Cheat keys work without typing the password.", 0, false, ONOFF);
+    if (!g_gog) MenuAdd("RightClickEnemyView", "Right click: enemy view", "Right click an enemy to see their field of view, or the "
+            "ground to see who watches that spot (like Tab and a click).", 0, false, ONOFF);
     // ---- advanced
     MenuAdd("Menus", "Smooth cursor in menus", "Extra frames in the game's menus and the pause menu.",
             1, false, ONOFF);
@@ -130,7 +132,7 @@ static void MenuInit()
         if (!strcmp(o.key, "Optimizations") || !strcmp(o.key, "Enabled") || !strcmp(o.key, "Camera") ||
             !strcmp(o.key, "Objects") || !strcmp(o.key, "Mouse") || !strcmp(o.key, "Menus") ||
             !strcmp(o.key, "HDMenus") || !strcmp(o.key, "CncDDraw")) strcpy_s(def, "1");
-        if (!strcmp(o.key, "Cheats")) strcpy_s(def, "0");
+        if (!strcmp(o.key, "Cheats") || !strcmp(o.key, "RightClickEnemyView")) strcpy_s(def, "0");
         if (!strcmp(o.key, "HDResolution")) strcpy_s(def, "1920x1080");
         GetPrivateProfileStringA(MOD_NAME, o.key, def, val, sizeof(val), ini);
         int found = -1;
@@ -167,6 +169,7 @@ static void MenuApply(const MenuOpt& o)
     else if (!strcmp(o.key, "Mouse"))   g_cfg.mouse = n != 0;
     else if (!strcmp(o.key, "Menus"))   g_cfg.menus = n != 0;
     else if (!strcmp(o.key, "Cheats"))  g_cfg.cheats = n != 0;
+    else if (!strcmp(o.key, "RightClickEnemyView")) g_cfg.enemyView = n != 0;
     else if (!strcmp(o.key, "MaxFps"))  g_cfg.maxFps = ResolveMaxFps(n);
     else if (!strcmp(o.key, "HDResolution")) {
         int w, h;

@@ -103,6 +103,7 @@ struct Config {
     int maxFps = 0;        // 0 = monitor refresh rate
     int debug = 0;          // 1 = stats, 2 = + automatic memory diagnostics
     bool cheats = false;          // cheat keys active without typing the password
+    bool enemyView = false;       // right click = the eye cursor (Tab) and a left click
     float uiScale = 0.0f;         // interface scale in the mission, 0 = auto (screen height / 720), 1 = off
 } g_cfg;
 
@@ -166,6 +167,7 @@ static void LoadConfig()
     g_cfg.maxFps = GetPrivateProfileIntA(MOD_NAME,"MaxFps", 0, ini);
     g_cfg.debug = GetPrivateProfileIntA(MOD_NAME,"Debug", 0, ini);
     g_cfg.cheats = GetPrivateProfileIntA(MOD_NAME,"Cheats", 0, ini) != 0;
+    g_cfg.enemyView = GetPrivateProfileIntA(MOD_NAME,"RightClickEnemyView", 0, ini) != 0;
     {
         char ui[32];
         GetPrivateProfileStringA(MOD_NAME, "UIScale", "0", ui, sizeof(ui), ini);
@@ -1843,9 +1845,11 @@ static HWND g_gameWnd = nullptr;
 
 static bool UiMapPoint(int& x, int& y);
 static bool MenuHandleMessage(UINT msg, WPARAM wp, LPARAM lp);
+static void EnemyViewMouse(UINT msg, WPARAM wp, LPARAM lp);
 static LRESULT CALLBACK PauseWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (MenuHandleMessage(msg, wp, lp)) return 0;   // settings menu
+    EnemyViewMouse(msg, wp, lp);
     if (g_pauseScaleActive && g_pauseDW > 0 && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEWHEEL) {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
         x = (int)((x - g_pauseDX) / g_pauseSX);
@@ -3013,6 +3017,92 @@ static void PatchInventoryDoubleClick()
     *p = 1;
     VirtualProtect(p, 1, old, &old);
     Log("inventory double-click fix: ok\n");
+}
+
+// ---------------------------------------------------------------------------
+// Right click as the eye cursor (Tab) and a left click: on an enemy it shows what they
+// see, and again on the same enemy hides it; on the ground it puts the eye there.
+// Acts when the button is released without moving the mouse, since dragging draws a
+// selection box, and only if the press itself did nothing in the game (cancel a
+// cursor, select somebody). The hooked call asks whether the thing under the mouse is
+// one of the player's; the game makes it for the press and for the release, and not
+// when there is a cursor to cancel.
+// ---------------------------------------------------------------------------
+typedef bool (__fastcall* PFN_IsOwn)(void* ui, void* edx, void* thing);
+typedef int  (__fastcall* PFN_PickMouse)(void* ui, void* edx, void* pick);     // 0 = something there
+typedef void (__fastcall* PFN_PickAt)(void* camera, void* edx, void* pick, int x, int y);
+typedef void* (__fastcall* PFN_Get)(void* self, void* edx);
+typedef void (__fastcall* PFN_ShowView)(void* mission, void* edx, void* enemy);
+typedef void (__fastcall* PFN_PutEye)(void* mission, void* edx, void* position, int area);
+static const uintptr_t kIsOwn = 0x88e3a0, kPickMouse = 0x88ddb0, kPickAt = 0x4847a0, kCamera = 0x438d00, kViewOf = 0x4ee1e0, kDriver = 0x58cc00;
+static const uintptr_t kShowView = 0x451540, kHideView = 0x4515a0, kPutEye = 0x4514e0, kRemoveEye = 0x4515b0;
+
+static enum { ClickIdle, ClickPressed, ClickPressFree, ClickReleased } g_enemyViewClick;
+static POINT g_enemyViewPress;
+
+static void EnemyViewMouse(UINT msg, WPARAM wp, LPARAM lp)
+{
+    const POINT at = { (short)LOWORD(lp), (short)HIWORD(lp) };
+    if (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONDBLCLK) {
+        g_enemyViewClick = wp & MK_LBUTTON ? ClickIdle : ClickPressed;
+        g_enemyViewPress = at;
+    } else if (msg == WM_MOUSEMOVE || msg == WM_RBUTTONUP) {
+        const bool moved = abs(at.x - g_enemyViewPress.x) > 4 || abs(at.y - g_enemyViewPress.y) > 4;
+        if (msg == WM_RBUTTONUP) g_enemyViewClick = g_enemyViewClick == ClickPressFree && !moved ? ClickReleased : ClickIdle;
+        else if (moved && g_enemyViewClick != ClickReleased) g_enemyViewClick = ClickIdle;
+    }
+}
+
+static void EnemyViewClick(void* ui)
+{
+    void* mission = *(void**)0xbcee6c;
+    void* views = At<void*>(*(uintptr_t*)0xbd57ec, 0x1c);
+    void* camera = views ? ((PFN_Get)kCamera)(views, nullptr) : nullptr;
+    uint8_t pick[64] = {};
+    if (!mission || !camera || ((PFN_PickMouse)kPickMouse)(ui, nullptr, pick)) return;
+    // What is under the mouse depends on the cursor, and the normal one passes through
+    // enemies. Look again as the eye cursor. The camera keeps its last answer for a
+    // position, so make it forget that before and after.
+    constexpr int CursorNormal = 0, CursorEye = 3;
+    int& cursor = *(int*)((uintptr_t)ui + 0x30);
+    int& lastX = *(int*)((uintptr_t)camera + 0x1e4);
+    if (cursor != CursorNormal) return;
+    cursor = CursorEye;
+    lastX = -1;
+    ((PFN_PickAt)kPickAt)(camera, nullptr, pick, At<int>((uintptr_t)camera, 0x130), At<int>((uintptr_t)camera, 0x134));
+    lastX = -1;
+    cursor = CursorNormal;
+
+    uintptr_t enemy = *(uintptr_t*)(pick + 0x1c);
+    const uintptr_t object = *(uintptr_t*)(pick + 0x24);
+    if (!enemy && object) enemy = At<uintptr_t>(object, 0xc);
+    if (void* vehicle = enemy ? At<void*>(enemy, 0xa8) : nullptr)
+        if (void* driver = ((PFN_Get)kDriver)(vehicle, nullptr)) enemy = At<uintptr_t>((uintptr_t)driver, 0x10);
+    if (!enemy || !((PFN_Get)kViewOf)((void*)enemy, nullptr)) {
+        ((PFN_PutEye)kPutEye)(mission, nullptr, pick + 8, *(int*)(pick + 0x18));
+        return;
+    }
+    const uintptr_t view = At<uintptr_t>((uintptr_t)mission, 0x17c);
+    const bool shown = view && At<bool>(view, 1) && !At<bool>(view, 8) && At<uintptr_t>(view, 0xc) == enemy;
+    if (shown) ((PFN_Get)kHideView)(mission, nullptr);
+    else ((PFN_ShowView)kShowView)(mission, nullptr, (void*)enemy);
+    ((PFN_Get)kRemoveEye)(mission, nullptr);
+}
+
+static bool __fastcall Hook_RightClick(void* ui, void* edx, void* thing)
+{
+    if (((PFN_IsOwn)kIsOwn)(ui, edx, thing)) return true;
+    if (g_enemyViewClick == ClickPressed) g_enemyViewClick = ClickPressFree;
+    else if (g_enemyViewClick == ClickReleased) {
+        g_enemyViewClick = ClickIdle;
+        if (g_cfg.enemyView) EnemyViewClick(ui);
+    }
+    return false;
+}
+
+static void PatchEnemyView()
+{
+    Log("right click enemy view: %s\n", PatchBranch(0x897994, kIsOwn, (void*)&Hook_RightClick) ? "ok" : "failed");
 }
 
 // ---------------------------------------------------------------------------
@@ -4554,6 +4644,7 @@ static void Init()
     PatchCursorBeyondDesktop();
     PatchCheats();
     PatchInventoryDoubleClick();   // game bug fix
+    if (!g_gog) PatchEnemyView();
     PatchPolygonRowOverread();     // game bug fix
     PatchEffectRowOverread();      // game bug fix
     if (!g_gog) PatchKeyListOverflow();   // game bug fix
