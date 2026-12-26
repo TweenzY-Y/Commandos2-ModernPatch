@@ -94,7 +94,7 @@ int main(int argc, char** argv)
     CHECK(LoadText(text, pl) && pl.list.right == 1284 && pl.listNumber == 1268 && pl.level == -1);
     sprintf_s(text, players, 1300);
     CHECK(!LoadText(text, bad3));
-    std::vector<int> window(0x40);
+    std::vector<int> window(0x50);
     const uintptr_t w = (uintptr_t)window.data();
     At<int>(w, addr::W_Left) = 173; At<int>(w, addr::W_Top) = 106;
     At<int>(w, addr::LS_Rows) = 10; At<int>(w, addr::LS_RowHeight) = 22;
@@ -190,6 +190,8 @@ int main(int argc, char** argv)
 
     CHECK(LoadText("[screen]\nsize=840,364\n[text]\nsize=31\n[control0]\nto=111,212,361,304\nfrom=1,1\n"
                    "[control1]\nto=479,212,729,304\nfrom=1,1\n[message]\nrect=50,50,790,196\n", g_confirmArt));
+    *(uintptr_t*)w = addr::VT_MsgBox;
+    At<int>(w, addr::MB_Kind) = 1;
     const int ok[] = { 177, 244, 120, 48 }, cancel[] = { 341, 244, 120, 48 };
     memcpy(&At<int>(w, addr::MB_Ok), ok, sizeof(ok));
     memcpy(&At<int>(w, addr::MB_Cancel), cancel, sizeof(cancel));
@@ -213,6 +215,20 @@ int main(int argc, char** argv)
     PopupMouseButton(pl, w, WM_LBUTTONDOWN, MAKELPARAM(100, 100));
     PopupMouseButton(pl, 0, WM_MOUSEMOVE, MAKELPARAM(100, 100));         // answered: the next box starts afresh
     CHECK(!g_popupLeaving);
+
+    // A notice only has OK, which is also what clicking outside does.
+    CHECK(LoadText("[screen]\nsize=840,364\n[text]\nsize=34\n[control0]\nto=295,212,545,304\nfrom=1,1\n"
+                   "[message]\nrect=50,50,790,196\n", g_noticeArt));
+    const int noticeOk[] = { 260, 244, 120, 48 };
+    memcpy(&At<int>(w, addr::MB_NoticeOk), noticeOk, sizeof(noticeOk));
+    At<int>(w, addr::MB_Kind) = 2;
+    p = PopupToOriginal(pl, w, 960, 616);
+    CHECK(p.x == 320 && p.y == 268);
+    CHECK(PopupToOriginal(pl, w, 776, 616).x == kNoControl.x);           // where the other box has its OK
+    CHECK(leads(out, out) == 320 && leads(plain, out) == kNoControl.x);
+    PopupMouseButton(pl, 0, WM_MOUSEMOVE, 0);
+    At<int>(w, addr::MB_Kind) = 0;
+    CHECK(!PopupArt(w));
 
     // The message box is found among the panel's children, but only while it is open.
     std::vector<int> panelData(0x40), menuData(0x40);

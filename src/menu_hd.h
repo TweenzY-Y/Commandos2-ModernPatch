@@ -3,7 +3,7 @@
 // game's own 640x480 drawing. The game keeps laying out and handling its original
 // controls: the mouse is translated from the new controls to the old ones.
 //
-// Pack: <game>\Commandos2-ModernPatch\hd\{main,options,sound,game,controls,players,missions,confirm}\
+// Pack: <game>\Commandos2-ModernPatch\hd\{main,options,sound,game,controls,players,missions,confirm,notice}\
 //   normal.bmp, hover.bmp   the whole screen, with no / every control highlighted
 //   thumb.bmp               slider pin: colour | coverage, normal over highlighted
 //   anim.bin                main menu: the frames of the two swaying palms
@@ -46,8 +46,8 @@ namespace addr {
     constexpr int PI_Editor = 8, PI_Name = 0xc, PI_Number = 0x10;
     constexpr int ED_Text = 4, ED_Replacing = 0xc, ED_MaxWidth = 0x14, ED_Cursor = 0x18, ED_CursorVisible = 0x20;
     // Message box, a child of its panel with an empty place while closed. Kind 1 has OK and
-    // Cancel, each {left, top, width, height}. The window that asked has the question.
-    constexpr int MB_Kind = 0xb4, MB_Ok = 0xc4, MB_Cancel = 0xe0, W_Parent = 0x48, W_Asking = 0x70, W_Question = 0x78;
+    // Cancel, kind 2 its own OK, each {left, top, width, height}. The window that asked has the question.
+    constexpr int MB_Kind = 0xb4, MB_Ok = 0xc4, MB_Cancel = 0xe0, MB_NoticeOk = 0xfc, W_Parent = 0x48, W_Asking = 0x70, W_Question = 0x78;
     constexpr int SL_Min = 0xb0, SL_Max = 0xb4, SL_Value = 0xbc, SL_Dragging = 0xc0;
     constexpr int SL_Texts = 0xdc, SL_TextCount = 0xe0;     // char*[], indexed by the value
     // Of a slider: distance from its left edge to the pin's centre at the minimum, and the pin's travel.
@@ -105,7 +105,7 @@ static HdMenuArt g_menuArts[] = {
     { "missions", &addr::VT_MissionsPanel },
 };
 // Drawn over any of them; black pixels are transparent.
-static HdMenuArt g_confirmArt = { "confirm" };
+static HdMenuArt g_confirmArt = { "confirm" }, g_noticeArt = { "notice" };
 static HdMenuArt* g_menuArt = nullptr;   // of the screen being shown while g_menuHdActive
 static bool g_menuHdEnabled = false;
 // A place on the original screens where nothing reacts to the mouse.
@@ -372,8 +372,8 @@ static bool MenuArtReady(HdMenuArt& art)
     sprintf_s(dir, "%s\\hd\\%s", g_modDir, art.dir);
     sprintf_s(path, "%s\\layout.ini", dir);
     if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { Log("HD menu: no art pack in %s\n", dir); return false; }
-    const bool screen = &art != &g_confirmArt;
-    if (!LoadMenuLayout(path, art) || (screen ? art.w < 640 || art.h < 480 : art.controls.size() != 2 || !art.message.right)) {
+    const size_t boxButtons = &art == &g_confirmArt ? 2 : &art == &g_noticeArt ? 1 : 0;
+    if (!LoadMenuLayout(path, art) || (boxButtons ? art.controls.size() != boxButtons || !art.message.right : art.w < 640 || art.h < 480)) {
         Log("HD menu: invalid %s\n", path);
         return false;
     }
@@ -436,39 +436,51 @@ static const char* PopupQuestion(uintptr_t popup)
     return nullptr;
 }
 
+// The art of a message box: with OK and Cancel or just OK, null for any other.
+static HdMenuArt* PopupArt(uintptr_t popup)
+{
+    if (*(uintptr_t*)popup != addr::VT_MsgBox) return nullptr;
+    const int kind = At<int>(popup, addr::MB_Kind);
+    return kind == 1 ? &g_confirmArt : kind == 2 ? &g_noticeArt : nullptr;
+}
+
 static bool PopupRedesigned(uintptr_t popup)
 {
-    return *(uintptr_t*)popup == addr::VT_MsgBox && At<int>(popup, addr::MB_Kind) == 1 && MenuArtReady(g_confirmArt);
+    HdMenuArt* box = PopupArt(popup);
+    return box && MenuArtReady(*box);
 }
 
-static POINT PopupOrigin(const HdMenuArt& screen)
+static POINT PopupOrigin(const HdMenuArt& screen, const HdMenuArt& box)
 {
-    return { (screen.w - g_confirmArt.w) / 2, (screen.h - g_confirmArt.h) / 2 };
+    return { (screen.w - box.w) / 2, (screen.h - box.h) / 2 };
 }
 
-static bool OutsidePopup(const HdMenuArt& screen, int x, int y)
+static bool OutsidePopup(const HdMenuArt& screen, const HdMenuArt& box, int x, int y)
 {
-    const POINT o = PopupOrigin(screen);
-    return x < o.x || y < o.y || x >= o.x + g_confirmArt.w || y >= o.y + g_confirmArt.h;
+    const POINT o = PopupOrigin(screen, box);
+    return x < o.x || y < o.y || x >= o.x + box.w || y >= o.y + box.h;
 }
 
-// The mouse button went down outside the message box: letting go outside it too is Cancel.
+// The mouse button went down outside the message box: letting go outside it too is
+// Cancel, or OK if that is all it has.
 static bool g_popupLeaving;
 
 static void PopupMouseButton(const HdMenuArt& screen, uintptr_t popup, UINT msg, LPARAM lp)
 {
-    const bool outside = popup && OutsidePopup(screen, (short)LOWORD(lp), (short)HIWORD(lp));
+    const HdMenuArt* box = popup ? PopupArt(popup) : nullptr;
+    const bool outside = box && OutsidePopup(screen, *box, (short)LOWORD(lp), (short)HIWORD(lp));
     if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) g_popupLeaving = outside;
     else if (!popup || (msg == WM_LBUTTONUP && !outside)) g_popupLeaving = false;
 }
 
 static POINT PopupToOriginal(const HdMenuArt& screen, uintptr_t popup, int x, int y)
 {
-    const POINT o = PopupOrigin(screen);
-    int i = HdControlAt(g_confirmArt, x - o.x, y - o.y);
-    if (g_popupLeaving && OutsidePopup(screen, x, y)) i = 1;
+    const HdMenuArt& box = *PopupArt(popup);
+    const POINT o = PopupOrigin(screen, box);
+    int i = HdControlAt(box, x - o.x, y - o.y);
+    if (g_popupLeaving && OutsidePopup(screen, box, x, y)) i = (int)box.controls.size() - 1;
     if (i < 0) return kNoControl;
-    const int* r = &At<int>(popup, i ? addr::MB_Cancel : addr::MB_Ok);
+    const int* r = &At<int>(popup, &box == &g_noticeArt ? addr::MB_NoticeOk : i ? addr::MB_Cancel : addr::MB_Ok);
     return { r[0] + r[2] / 2, r[1] + r[3] / 2 };
 }
 
@@ -1028,13 +1040,13 @@ static void DrawMissions(const HdMenuArt& art, uint16_t* px, int pitch, uintptr_
 
 static void DrawPopup(const HdMenuArt& screen, uint16_t* px, int pitch, uintptr_t popup, POINT mouse)
 {
-    const HdMenuArt& box = g_confirmArt;
+    const HdMenuArt& box = *PopupArt(popup);
     for (int y = 0; y < screen.h; y++)
         for (int x = 0; x < screen.w; x++) {
             uint16_t& p = px[(size_t)y * pitch + x];
             p = (uint16_t)((p >> 1) & 0x7BEF);
         }
-    const POINT o = PopupOrigin(screen);
+    const POINT o = PopupOrigin(screen, box);
     const int hot = HdControlAt(box, mouse.x - o.x, mouse.y - o.y);
     px += (size_t)o.y * pitch + o.x;
     for (int y = 0; y < box.h; y++)
