@@ -1,4 +1,4 @@
-// Key presets (Steam): the original keys, WASD or ESDF for the camera and vehicles.
+// Key presets: the original keys, WASD or ESDF for the camera and vehicles.
 // The game reads its keys from MAPEADOINPUT.MSB in the player's OUTPUT folder and, if
 // there is none, from its own data. A preset is that file written from the game's
 // defaults. Keys the player chose are kept in a file of their own.
@@ -160,18 +160,47 @@ static bool WriteTextFile(const std::string& path, const std::string& text)
 // ---------------------------------------------------------------------------
 // The files
 // ---------------------------------------------------------------------------
-static std::string OutputFile(const char* name) { return std::string((const char*)(*(uintptr_t*)0xbcbaec + 0x128)) + name; }
+static std::string OutputFile(const char* name) { return std::string((const char*)(*(uintptr_t*)kFileManager + kOutputDir)) + g_outputPrefix + name; }
 static std::string KeyMapPath() { return OutputFile("MAPEADOINPUT.MSB"); }
 static std::string OwnKeysPath() { return OutputFile("MAPEADOINPUT-OWN.MSB"); }
 
+// The GOG version has its own file in a binary form ("BSMB"), which holds the same as the
+// text: nodes (type, value), then where the tables, their entries and the lists are in the
+// node list, then the names of the entries and the texts.
+struct BinaryKeyMap {
+    const uint32_t *nodes, *tables, *entries, *lists, *pool;
+    const char *names, *texts;
+    explicit BinaryKeyMap(const char* data)
+    {
+        const uint32_t* p = (const uint32_t*)(data + 4);
+        auto block = [&p](int size) { const uint32_t* start = p + 1; p = start + *p * size; return start; };
+        nodes = block(2); tables = block(2); entries = block(2); lists = block(2); pool = block(1);
+        names = (const char*)(p + 2);
+        texts = names + p[0];
+    }
+    std::string Text(uint32_t node, int depth) const
+    {
+        const uint32_t type = nodes[node * 2], value = nodes[node * 2 + 1];
+        if (type == 'C') return texts + value;
+        if (type == 'N') { char s[32]; sprintf_s(s, "%g", *(const float*)&nodes[node * 2 + 1]); return s; }
+        const uint32_t* range = (type == 'T' ? tables : lists) + value * 2;     // count, first
+        std::string s = type == 'T' ? "[\r\n" : "(";
+        for (uint32_t i = range[1]; i < range[1] + range[0]; i++) {
+            if (type == 'T') s += std::string("  .") + (names + entries[i * 2]) + " " + Text(entries[i * 2 + 1], depth + 1) + "\r\n";
+            else s += (depth == 1 && nodes[pool[i] * 2] == 'I' ? "\r\n    " : " ") + Text(pool[i], depth + 1);
+        }
+        return s + (type == 'T' ? "]" : depth == 1 ? "\r\n  )" : " )");
+    }
+};
+
 static bool GameDefaultKeys(KeyMap& m)
 {
-    typedef char* (__cdecl* PFN_ReadGameFile)(const char* name, int where);     // 0 = the game's data
+    typedef char* (__cdecl* PFN_ReadGameFile)(const char* name, int where);     // 0 = the game's data (GOG: always)
     typedef void (__cdecl* PFN_GameFree)(void* p);
-    char* text = ((PFN_ReadGameFile)0x8e7d70)("DATA\\INTERFAZ\\MAPEADOINPUT.MSB", 0);
+    char* text = ((PFN_ReadGameFile)kReadGameFile)("DATA\\INTERFAZ\\MAPEADOINPUT.MSB", 0);
     if (!text) return false;
-    m = ParseKeyMap(text);
-    ((PFN_GameFree)0x8ff02a)(text);
+    m = ParseKeyMap(memcmp(text, "BSMB", 4) ? text : BinaryKeyMap(text).Text(0, 0));
+    ((PFN_GameFree)kGameFree)(text);
     return !m.bindings.empty();
 }
 
@@ -217,7 +246,7 @@ static bool UseKeys(int preset)
     if (preset != PresetCount) m = MakePreset(m, preset);
     if (CurrentKeys() == PresetCount && (!ReadKeyMap(KeyMapPath(), now) || !WriteTextFile(OwnKeysPath(), KeyMapText(now)))) return false;
     if (!WriteTextFile(KeyMapPath(), KeyMapText(m))) return false;
-    ((void (__fastcall*)(void*, void*))0x793760)(*(void**)0xbcbad4, nullptr);
+    ((void (__fastcall*)(void*, void*))kReloadKeys)(*(void**)kGame, nullptr);
     return true;
 }
 
@@ -229,7 +258,6 @@ static bool UseKeys(int preset)
 // ---------------------------------------------------------------------------
 typedef void (__fastcall* PFN_KeysLoad)(void* panel, void* edx, int useDefaults);
 typedef void (__fastcall* PFN_KeysSave)(void* panel, void* edx);
-static const uintptr_t kKeysLoad = 0x7c08f0, kKeysSave = 0x7c0820;
 static KeyMap g_keysReal, g_keysBefore;     // no lines: nothing to protect
 
 static void MergeKeys(KeyMap& map, const KeyMap& before, const KeyMap& after)
@@ -279,8 +307,8 @@ static void __fastcall Hook_KeysSave(void* panel, void* edx)
 
 static void PatchKeysScreen()
 {
-    const bool ok = PatchBranch(0x7c0e52, kKeysLoad, (void*)&Hook_KeysLoad) &&      // opening
-                    PatchBranch(0x7c0b2a, kKeysLoad, (void*)&Hook_KeysLoad) &&      // Reset
-                    PatchBranch(0x7c0e97, kKeysSave, (void*)&Hook_KeysSave);        // closing
+    const bool ok = PatchBranch(kSiteKeysOpen, kKeysLoad, (void*)&Hook_KeysLoad) &&      // opening
+                    PatchBranch(kSiteKeysReset, kKeysLoad, (void*)&Hook_KeysLoad) &&      // Reset
+                    PatchBranch(kSiteKeysClose, kKeysSave, (void*)&Hook_KeysSave);        // closing
     Log("key presets: %s\n", ok ? "ok" : "failed");
 }
