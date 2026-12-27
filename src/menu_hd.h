@@ -43,6 +43,8 @@ namespace addr {
     static uintptr_t VT_Notices      = 0xB1662C;
     static uintptr_t VT_NoticeDone   = 0xB17ADC;  // CPantallaAvisoMisionCompleta
     static uintptr_t VT_NoticeFailed = 0xB17BBC;  // CPantallaAvisoMisionFracasada
+    static uintptr_t VT_PhotoScreen  = 0xB16D9C;  // CMAColeccionario: the photo, opened in a mission
+    static uintptr_t VT_NoticePhoto  = 0xB17A3C;  // CPantallaAvisoIntendenciaColeccionario
     static uintptr_t VT_NoticeScore  = 0xB1793C;  // CPantallaAvisoIntendenciaScore
     static uintptr_t VT_ScorePanel   = 0xB18C64;  // CPantallaMenuScore: the same one in the main menu, same +0x94
     static uintptr_t PreviousRank    = 0x4168D0;  // thiscall(player): before the mission
@@ -147,7 +149,7 @@ static HdMenuArt g_menuArts[] = {
 // Drawn over any of them; black pixels are transparent.
 static HdMenuArt g_confirmArt = { "confirm" }, g_noticeArt = { "notice" };
 static HdMenuArt g_doneArt = { "completed" }, g_scoreArt = { "results" }, g_awardArt = { "congratulations" };
-static HdMenuArt g_failedArt = { "failed" };
+static HdMenuArt g_failedArt = { "failed" }, g_photoArt = { "photo" };
 static HdMenuArt* g_menuArt = nullptr;   // of the screen being shown while g_menuHdActive
 static bool g_menuHdEnabled = false;
 // A place on the original screens where nothing reacts to the mouse.
@@ -486,6 +488,8 @@ static bool IsControlsArt(const HdMenuArt& art) { return art.panelVt == &addr::V
 static bool ControlsReady(const HdMenuArt& art);
 static void ControlsOpen();
 static int ControlsTab();
+static uintptr_t PhotoWindow();     // photo_hd.h
+static void DrawPhoto(uint16_t* px, int pitch);
 static void ControlsDrawTab(uint16_t* px, int pitch);
 static void ControlsDrawKeys(const HdMenuArt& art, uint16_t* px, int pitch, POINT mouse);
 static bool ControlsHandleMessage(const HdMenuArt& art, UINT msg, WPARAM wp, LPARAM lp);
@@ -493,7 +497,7 @@ static bool ControlsHandleMessage(const HdMenuArt& art, UINT msg, WPARAM wp, LPA
 // The message box over the panel, null without one.
 static uintptr_t CurrentPopup(uintptr_t mainMenu, uintptr_t panel)
 {
-    if (*(uintptr_t*)mainMenu == addr::VT_Notices) return 0;
+    if (*(uintptr_t*)mainMenu == addr::VT_Notices || *(uintptr_t*)mainMenu == addr::VT_PhotoScreen) return 0;
     const uintptr_t nodes = panel + addr::W_Children;
     for (uintptr_t n = At<uintptr_t>(nodes, 4); n && n != nodes; n = At<uintptr_t>(n, 4)) {
         const uintptr_t w = At<uintptr_t>(n, 8);
@@ -587,6 +591,7 @@ static uintptr_t CurrentNotice(uintptr_t screen, HdMenuArt** art)
     if (*(uintptr_t*)notice == addr::VT_NoticeDone) *art = &g_doneArt;
     if (*(uintptr_t*)notice == addr::VT_NoticeFailed) *art = &g_failedArt;
     if (*(uintptr_t*)notice == addr::VT_NoticeScore) *art = ScoreArt();
+    if (*(uintptr_t*)notice == addr::VT_NoticePhoto && PhotoWindow()) *art = &g_photoArt;
     return *art ? notice : 0;
 }
 
@@ -600,6 +605,11 @@ static uintptr_t CurrentMenuPanel(uintptr_t* screen, HdMenuArt** art)
     uintptr_t j = *(uintptr_t*)addr::G_Juego;
     uintptr_t scr = j ? CurrentScreen(j) : 0;
     if (IsNotices(scr)) return CurrentNotice(*screen = scr, art);
+    if (scr && *(uintptr_t*)scr == addr::VT_PhotoScreen) {
+        const uintptr_t window = PhotoWindow();
+        if (window) { *screen = scr; *art = &g_photoArt; }
+        return window;
+    }
     const bool mission = IsMissionMenu(scr);
     *screen = scr && (mission || *(uintptr_t*)scr == addr::VT_MainMenu) ? scr : 0;
     if (!*screen || (mission && !g_pauseScaleActive)) return 0;
@@ -1359,6 +1369,7 @@ static void MenuHdComposite(void* canvas)
     else if (list) DrawPlayers(art, px, pitch, list, over);
     if (art.medals) DrawMedals(art, px, pitch, over);
     if (art.medalW) DrawResults(art, px, pitch);
+    if (&art == &g_photoArt) DrawPhoto(px, pitch);
     if (art.notice.right) DrawMenuText(art, px, pitch, art.notice, PlainText(At<const char*>(mainMenu, addr::NT_Text)).c_str(), TextLines);
     if (popup) DrawPopup(art, px, pitch, popup, MenuBlocksGame() ? POINT{ -1, -1 } : mouse);
     if (!fits) StretchPicture(px, art.w, art.h, screen, screenPitch, screenW, screenH);

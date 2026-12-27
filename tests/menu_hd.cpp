@@ -486,10 +486,34 @@ int main(int argc, char** argv)
         }
     }
 
-    // Texts that open a mission.
+    // Texts that open a mission, and the torn photo.
     {
         CHECK(HistoryFolder("BH_SBN.GRL") == "history-sbn" && HistoryFolder("Rolling.grl").empty());
         CHECK(HistoryFolder("BH_.GRL").empty() && HistoryFolder("BH_SBN").empty() && HistoryFolder(nullptr).empty());
+        CHECK(PhotoFolder("COLECCIONARIOSB.GRL") == "photo-sb");
+        CHECK(PhotoFolder("COLECCIONARIO.GRL").empty() && PhotoFolder("SB.GRL").empty() && PhotoFolder("").empty());
+        char temp[MAX_PATH];
+        GetTempPathA(MAX_PATH, temp);
+        const std::string ini = std::string(temp) + "c2m_photo.ini";
+        FILE* f = nullptr;
+        fopen_s(&f, ini.c_str(), "w");
+        CHECK(f != nullptr);
+        if (f) { fputs("[pieces]\nCHICHI01=1,0,2,1,0\nCHICHI02=0,1,1,2,1\nCHICHI03=0,0,1,2,2\nsheet=2,3\n", f); fclose(f); }
+        HdPhoto photo;
+        CHECK(LoadPhotoLayout(ini.c_str(), { "CHICHI01", "CHICHI02" }, photo) && photo.pieces.size() == 2);
+        CHECK(!LoadPhotoLayout(ini.c_str(), { "CHICHI03" }, photo));    // it does not fit the sheet
+        CHECK(!LoadPhotoLayout(ini.c_str(), { "CHICHI04" }, photo) && !LoadPhotoLayout(ini.c_str(), {}, photo));
+        DeleteFileA(ini.c_str());
+        // White pieces: the first one's second column and the other's last row are transparent.
+        photo.sheetPitch = 12;
+        photo.sheet.assign(36, 255);
+        memset(&photo.sheet[24 + 9], 0, 3);     // rows are bottom-up
+        memset(&photo.sheet[0 + 6], 0, 3);
+        g_photoArt.w = 3; g_photoArt.h = 3;
+        std::vector<uint16_t> px(9);
+        DrawPiece(photo, photo.pieces["CHICHI01"], px.data(), 3);
+        DrawPiece(photo, photo.pieces["CHICHI02"], px.data(), 3);
+        CHECK(px[1] == 0xffff && px[2] == 0 && px[3] == 0xffff && px[4] == 0 && px[6] == 0);
     }
 
     // The real pack, when its folder is given.

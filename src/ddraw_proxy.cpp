@@ -4658,6 +4658,7 @@ static void UseGogAddresses()
 #include "controls_hd.h"
 #include "loading_hd.h"
 #include "history_hd.h"
+#include "photo_hd.h"
 #include "settings_menu.h"
 
 static void Init()
