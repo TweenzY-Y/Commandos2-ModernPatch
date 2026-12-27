@@ -46,6 +46,7 @@ namespace addr {
     static uintptr_t VT_PhotoScreen  = 0xB16D9C;  // CMAColeccionario: the photo, opened in a mission
     static uintptr_t VT_NoticePhoto  = 0xB17A3C;  // CPantallaAvisoIntendenciaColeccionario
     static uintptr_t VT_NoticeScore  = 0xB1793C;  // CPantallaAvisoIntendenciaScore
+    static uintptr_t VT_CreditsPanel = 0xB1922C;  // CPantallaMenuCreditos_0
     static uintptr_t VT_ScorePanel   = 0xB18C64;  // CPantallaMenuScore: the same one in the main menu, same +0x94
     static uintptr_t PreviousRank    = 0x4168D0;  // thiscall(player): before the mission
     static uintptr_t GameText        = 0x8DFE10;  // thiscall(*G_Texts, id, 0)
@@ -55,6 +56,7 @@ namespace addr {
     constexpr int J_Notices = 0x94, NT_Score = 0x14, NT_Current = 0x1c, NT_Text = 0x28;
     // Of the results: the texts at the right and which page is shown (2 = the medal).
     constexpr int SC_Time = 0xd0, SC_Loaded = 0xd9, SC_Key = 0x108, SC_Page = 0x118;
+    constexpr int CR_Page = 0xc8;           // of the credits panel
     static uintptr_t G_Medals        = 0xBB9D40;  // ten of 0x18 bytes: ..., byte won, name of the mission
     static uintptr_t G_Players       = 0xBCBAE4;  // the player who was chosen
     static uintptr_t CurrentPlayer   = 0x41A750;  // thiscall(*G_Players)
@@ -149,6 +151,11 @@ static HdMenuArt g_menuArts[] = {
 // Drawn over any of them; black pixels are transparent.
 static HdMenuArt g_confirmArt = { "confirm" }, g_noticeArt = { "notice" };
 static HdMenuArt g_doneArt = { "completed" }, g_scoreArt = { "results" }, g_awardArt = { "congratulations" };
+// The pages of the credits.
+static HdMenuArt g_creditsArt[] = {
+    { "credits-0" }, { "credits-1" }, { "credits-2" }, { "credits-3" }, { "credits-4" },
+    { "credits-5" }, { "credits-6" }, { "credits-7" }, { "credits-8" },
+};
 static HdMenuArt g_failedArt = { "failed" }, g_photoArt = { "photo" };
 static HdMenuArt* g_menuArt = nullptr;   // of the screen being shown while g_menuHdActive
 static bool g_menuHdEnabled = false;
@@ -621,6 +628,10 @@ static uintptr_t CurrentMenuPanel(uintptr_t* screen, HdMenuArt** art)
     for (HdMenuArt& a : g_menuArts)
         if (*(uintptr_t*)panel == *a.panelVt && (a.owner < 0 || a.owner == owner)) *art = &a;
     if (*(uintptr_t*)panel == addr::VT_ScorePanel) *art = ScoreArt();
+    if (*(uintptr_t*)panel == addr::VT_CreditsPanel) {
+        const unsigned page = At<unsigned>(panel, addr::CR_Page);
+        if (page < _countof(g_creditsArt)) *art = &g_creditsArt[page];
+    }
     return *art ? panel : 0;
 }
 
