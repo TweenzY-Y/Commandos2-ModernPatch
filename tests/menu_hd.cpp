@@ -547,6 +547,36 @@ int main(int argc, char** argv)
         }
         printf("pack checked: %s\n", dir.c_str());
     }
+    {   // the BACK button: which screens have it, and a click that sends Esc
+        char dir[MAX_PATH];
+        GetTempPathA(MAX_PATH, dir);
+        const std::string ini = std::string(dir) + "c2mp_back_test.ini";
+        FILE* f = nullptr;
+        fopen_s(&f, ini.c_str(), "w");
+        if (f) { fputs("[back]\nbox=28,22,228,88\npad=16\n", f); fclose(f); }
+        CHECK(LoadBackLayout(ini.c_str(), g_back) && g_back.w == 232 && g_back.h == 98);
+        WritePrivateProfileStringA("back", "box", "28,22,28,88", ini.c_str());
+        HdBack bad;
+        CHECK(!LoadBackLayout(ini.c_str(), bad));
+        DeleteFileA(ini.c_str());
+
+        g_back.tried = g_back.ready = true;
+        CHECK(!HasBack(g_menuArts[0]) && HasBack(g_menuArts[1]) && HasBack(g_creditsArt[8]));
+        CHECK(!HasBack(g_failedArt) && !HasBack(g_photoArt) && !HasBack(g_confirmArt));
+
+        g_gameWnd = nullptr;    // the keys go to this thread's queue
+        const HdMenuArt& art = g_creditsArt[0];
+        const LPARAM over = MAKELPARAM(100, 50), out = MAKELPARAM(500, 500);
+        MSG m;
+        while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) {}
+        CHECK(!BackMessage(art, WM_LBUTTONDOWN, out) && !BackMessage(art, WM_LBUTTONUP, over));     // pressed elsewhere
+        CHECK(BackMessage(art, WM_LBUTTONDOWN, over) && BackMessage(art, WM_LBUTTONUP, out));       // let go elsewhere
+        CHECK(!PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE));
+        CHECK(BackMessage(art, WM_LBUTTONDOWN, over) && BackMessage(art, WM_LBUTTONUP, over));
+        CHECK(PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE) && m.message == WM_KEYDOWN && m.wParam == VK_ESCAPE);
+        CHECK(PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE) && m.message == WM_KEYUP && m.wParam == VK_ESCAPE);
+        g_back = HdBack();
+    }
 
     if (!g_failed) puts("menu_hd: all checks passed");
     return g_failed ? 1 : 0;

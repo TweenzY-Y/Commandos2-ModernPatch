@@ -497,6 +497,8 @@ static void ControlsOpen();
 static int ControlsTab();
 static uintptr_t PhotoWindow();     // photo_hd.h
 static void DrawPhoto(uint16_t* px, int pitch);
+static void DrawBack(const HdMenuArt& art, uint16_t* px, int pitch, POINT mouse);   // back_hd.h
+static bool BackMessage(const HdMenuArt& art, UINT msg, LPARAM lp);
 static void ControlsDrawTab(uint16_t* px, int pitch);
 static void ControlsDrawKeys(const HdMenuArt& art, uint16_t* px, int pitch, POINT mouse);
 static bool ControlsHandleMessage(const HdMenuArt& art, UINT msg, WPARAM wp, LPARAM lp);
@@ -865,6 +867,7 @@ static bool MenuHdHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
             lp = MAKELPARAM(at.x, at.y);
         }
         if (panel) PopupMouseButton(*art, CurrentPopup(mainMenu, panel), msg, lp);
+        if (panel && !CurrentPopup(mainMenu, panel) && !PanelAsking(panel) && BackMessage(*art, msg, lp)) return true;
     }
     if (!g_menuHdActive || !(IsControlsArt(*g_menuArt) || g_menuArt->enemyView.right || g_menuArt->list.right)) { g_enemyViewDragged = false; return false; }
     uintptr_t mainMenu;
@@ -1382,6 +1385,7 @@ static void MenuHdComposite(void* canvas)
     if (art.medalW) DrawResults(art, px, pitch);
     if (&art == &g_photoArt) DrawPhoto(px, pitch);
     if (art.notice.right) DrawMenuText(art, px, pitch, art.notice, PlainText(At<const char*>(mainMenu, addr::NT_Text)).c_str(), TextLines);
+    DrawBack(art, px, pitch, over);
     if (popup) DrawPopup(art, px, pitch, popup, MenuBlocksGame() ? POINT{ -1, -1 } : mouse);
     if (!fits) StretchPicture(px, art.w, art.h, screen, screenPitch, screenW, screenH);
     UnlockSurface(surf);
