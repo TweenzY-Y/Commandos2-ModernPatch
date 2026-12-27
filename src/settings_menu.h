@@ -83,7 +83,7 @@ static void MenuInit()
               { "1920x1080", "1920x1080" }, { "2560x1080", "2560x1080" }, { "2560x1440", "2560x1440" },
               { "3440x1440", "3440x1440" }, { "3840x2160", "3840x2160" } });
     MenuAdd("Cheats", "Cheat keys", "Cheat keys work without typing the password.", 0, false, ONOFF);
-    if (!g_gog) MenuAdd("RightClickEnemyView", "Right click: enemy view", "Right click an enemy to see their field of view, or the "
+    MenuAdd("RightClickEnemyView", "Right click: enemy view", "Right click an enemy to see their field of view, or the "
             "ground to see who watches that spot (like Tab and a click).", 0, false, ONOFF);
     // ---- advanced
     MenuAdd("Menus", "Smooth cursor in menus", "Extra frames in the game's menus and the pause menu.",

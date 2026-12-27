@@ -114,7 +114,7 @@ and the `Commandos2-ModernPatch` folder.
 | `UIScale` | 0 | Interface size in missions: 0 = automatic (screen height / 720), 1 = original, or a factor such as 2 |
 | `CncDDraw` | 1 | 1 = borderless full screen via cnc-ddraw, 0 = system DirectDraw |
 | `Cheats` | 0 | 1 = cheat keys always active (see below) |
-| `RightClickEnemyView` | 0 | 1 = right click shows an enemy's field of view, see below (Steam version) |
+| `RightClickEnemyView` | 0 | 1 = right click shows an enemy's field of view, see below |
 | `Optimizations` | 1 | Faster rendering of water (Steam version) and of the map while the camera is still (0 = original code; not in the ini by default) |
 | `MaxFps` | 0 | Frame rate cap, 0 = monitor refresh rate |
 | `Debug` | 0 | 1 = statistics in `Commandos2-ModernPatch.log` |
@@ -126,7 +126,7 @@ cnc-ddraw's own settings are in `Commandos2-ModernPatch\cnc-ddraw\ddraw.ini` (se
 
 ## Enemy view with the right mouse button
 
-With `RightClickEnemyView=1` (Steam version) the right mouse button does what **Tab** and a click do:
+With `RightClickEnemyView=1` the right mouse button does what **Tab** and a click do:
 
 - on an enemy: shows their field of view; again on the same enemy hides it;
 - on the ground: puts the eye there, to see which enemies watch that spot.
