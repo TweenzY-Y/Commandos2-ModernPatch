@@ -1644,31 +1644,44 @@ static void PatchZoomMemory()
 
 // ---------------------------------------------------------------------------
 // Mouse wheel zoom. Once per tick the mission view asks whether the keys of the
-// actions ZOOM_IN and ZOOM_OUT are held (thiscall: action; ret 4). A turn of the
-// wheel answers yes for a few ticks, so the game's own zoom runs with its limits.
+// actions ZOOM_IN, ZOOM_OUT and ZOOM_NORMAL are held (thiscall: action; ret 4). A
+// turn of the wheel answers yes to the first two for a few ticks and a click to the
+// last one, so the game's own zoom runs with its limits.
 // ---------------------------------------------------------------------------
 namespace addr {
     static uintptr_t ActionHeld      = 0x79b340;
-    static uintptr_t Site_ZoomInHeld = 0x439dca, Site_ZoomOutHeld = 0x439ef7;
+    static uintptr_t Site_ZoomInHeld = 0x439dca, Site_ZoomOutHeld = 0x439ef7, Site_ZoomNormalHeld = 0x439f47;
 }
-// The game zooms 5% per tick and, once it stops, goes on to the next of its zoom
-// levels, about 1.4x apart. Six ticks (1.34x) make every notch one level.
+// The game moves to its next zoom level (about 1.4x) in 6 ticks and ignores the keys
+// meanwhile, so 6 ticks per notch make every notch one level, also in a fast spin.
 constexpr int WheelTicksPerNotch = 6;
+constexpr int WheelClickTicks = WheelTicksPerNotch + 1;      // long enough for a zoom under way to end
 constexpr int WheelPerTick = WHEEL_DELTA / WheelTicksPerNotch;
 constexpr int WheelMaxPending = 4 * WHEEL_DELTA;             // a fast spin does not go on for long
 constexpr double WheelTimeoutMs = 500;                       // the view stopped asking (cutscene): forget the rest
 typedef bool(__fastcall* PFN_ActionHeld)(void* input, void* edx, int action);
 static int g_wheelPending = 0;      // > 0 zooms in, < 0 zooms out
-static double g_wheelTime = 0;      // last turn or zoomed tick
+static int g_wheelClickTicks = 0;   // > 0 returns to the normal zoom
+static double g_wheelTime = 0;      // last turn, click or zoomed tick
 
 static void WheelZoomTurn(int delta)
 {
     if (!g_cfg.wheelZoom || !IsInGame()) return;
     const bool turnedBack = (delta > 0) != (g_wheelPending > 0);
     if (turnedBack || NowMs() - g_wheelTime > WheelTimeoutMs) g_wheelPending = 0;
+    g_wheelClickTicks = 0;
     g_wheelPending += delta;
     if (g_wheelPending > WheelMaxPending) g_wheelPending = WheelMaxPending;
     if (g_wheelPending < -WheelMaxPending) g_wheelPending = -WheelMaxPending;
+    g_wheelTime = NowMs();
+}
+
+static void WheelZoomClick()
+{
+    const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;   // Alt + middle button turns the view in interiors
+    if (!g_cfg.wheelZoom || alt || !IsInGame()) return;
+    g_wheelPending = 0;
+    g_wheelClickTicks = WheelClickTicks;
     g_wheelTime = NowMs();
 }
 
@@ -1691,10 +1704,18 @@ static bool __fastcall Hook_ZoomOutHeld(void* input, void* edx, int action)
     return WheelZoomTick(-1) || ((PFN_ActionHeld)addr::ActionHeld)(input, edx, action);
 }
 
+static bool __fastcall Hook_ZoomNormalHeld(void* input, void* edx, int action)
+{
+    if (NowMs() - g_wheelTime > WheelTimeoutMs) g_wheelClickTicks = 0;
+    if (g_wheelClickTicks > 0) { g_wheelClickTicks--; return true; }
+    return ((PFN_ActionHeld)addr::ActionHeld)(input, edx, action);
+}
+
 static void PatchWheelZoom()
 {
     const bool ok = PatchBranch(addr::Site_ZoomInHeld, addr::ActionHeld, (void*)&Hook_ZoomInHeld) &&
-                    PatchBranch(addr::Site_ZoomOutHeld, addr::ActionHeld, (void*)&Hook_ZoomOutHeld);
+                    PatchBranch(addr::Site_ZoomOutHeld, addr::ActionHeld, (void*)&Hook_ZoomOutHeld) &&
+                    PatchBranch(addr::Site_ZoomNormalHeld, addr::ActionHeld, (void*)&Hook_ZoomNormalHeld);
     Log("mouse wheel zoom hooks: %s\n", ok ? "ok" : "failed");
 }
 
@@ -1917,6 +1938,7 @@ static LRESULT CALLBACK PauseWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (UiMapPoint(x, y)) lp = MAKELPARAM(x, y);   // enlarged interface
     }
     if (msg == WM_MOUSEWHEEL) WheelZoomTurn((short)HIWORD(wp));
+    if (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONDBLCLK) WheelZoomClick();
     return CallWindowProcA(g_origWndProc, h, msg, wp, lp);
 }
 
@@ -4429,7 +4451,7 @@ static void UseGogAddresses()
     ShowScene = 0x51e780; ShowScene_Resume = 0x51e785; G_SceneOwner = 0xB64A28; SceneListOffset = 0x79c;
     Game_ShowScene = (PFN_ShowScene)&Orig_ShowSceneGog;
     // mouse wheel zoom
-    ActionHeld = 0x470b30; Site_ZoomInHeld = 0x515ca6; Site_ZoomOutHeld = 0x515de4;
+    ActionHeld = 0x470b30; Site_ZoomInHeld = 0x515ca6; Site_ZoomOutHeld = 0x515de4; Site_ZoomNormalHeld = 0x515e4a;
 
     Game_Update = (PFN_Void0)Update; Game_Frame = (PFN_Void1)Frame;
     Game_CanvasInit = (PFN_Int1)CanvasInit; Game_CanvasReset = (PFN_Void0)CanvasReset;

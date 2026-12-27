@@ -34,7 +34,8 @@ It also fixes several bugs of the original game at modern resolutions.
 - Smooth cursor, including dragging items in the inventory and the menus; the pick-up
   shine on bonus books plays at its original speed, drawn smoothly.
 - Even frame pacing, also with a frame rate cap (`MaxFps`).
-- The mouse wheel zooms in and out, like + and - on the numeric keypad.
+- The mouse wheel zooms in and out and a click on it returns to the normal zoom, like
+  +, - and * on the numeric keypad.
 - The zoom is kept when you enter or leave a building or look into one, separately
   for outdoor maps and interiors.
 
@@ -108,7 +109,7 @@ and the `Commandos2-ModernPatch` folder.
 | `Camera` | 1 | Smooth camera scrolling and zoom |
 | `Objects` | 1 | Smooth movement of soldiers, vehicles, projectiles |
 | `Mouse` | 1 | Smooth cursor and inventory dragging |
-| `WheelZoom` | 1 | The mouse wheel zooms in and out in missions |
+| `WheelZoom` | 1 | In missions the mouse wheel zooms in and out, and a click on it returns to the normal zoom |
 | `Menus` | 1 | Smooth cursor in menus |
 | `HDResolution` | 1920x1080 | Resolution of the extra HD video mode (last entry in the game's video options) |
 | `HDMenus` | 1 | Pause menu in the game resolution |

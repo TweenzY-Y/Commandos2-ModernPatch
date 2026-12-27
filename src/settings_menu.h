@@ -69,7 +69,8 @@ static void MenuInit()
             0, false, ONOFF);
     MenuAdd("Mouse", "Smooth cursor", "The arrow and dragged inventory items follow the mouse every frame.",
             0, false, ONOFF);
-    MenuAdd("WheelZoom", "Mouse wheel zoom", "The mouse wheel zooms in and out in missions.", 0, false, ONOFF);
+    MenuAdd("WheelZoom", "Mouse wheel zoom", "In missions the mouse wheel zooms in and out, and a click on it "
+            "returns to the normal zoom.", 0, false, ONOFF);
     MenuAdd("MaxFps", "Frame rate limit", "Maximum frames per second. The speed of the game does not change.",
             0, false, { { "0", "Monitor refresh rate" }, { "30", "30" }, { "60", "60" }, { "75", "75" },
                         { "100", "100" }, { "120", "120" }, { "144", "144" }, { "165", "165" },

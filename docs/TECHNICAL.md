@@ -325,10 +325,13 @@ Once per tick the mission view's update asks the input object (`CJuego+0xB4`) wh
 of the key mapping are held: `0x79b340` (GOG `0x470b30`; thiscall: action, `ret 4`). The
 actions are the entries of the name table at `0xBD58C0`: 0/1 = fast/slow, 2 = `ZOOM_IN`,
 3 = `ZOOM_OUT`, 4 = `ZOOM_NORMAL`, 5–8 = scrolling. Zooming in is asked at `0x439dca` (GOG
-`0x515ca6`), zooming out at `0x439ef7` (GOG `0x515de4`); each tick changes the scale by 5%
-(8.5% fast, 1.5% slow) within the game's limits, and once it stops the game goes on to the
-next of its zoom levels, about 1.4x apart. The patch answers yes there for 6 ticks per wheel
-notch (one level), taken from `WM_MOUSEWHEEL` in the window subclass.
+`0x515ca6`), zooming out at `0x439ef7` (GOG `0x515de4`), the normal zoom at `0x439f47` (GOG
+`0x515e4a`). A yes to the first two starts a move to the next zoom level (`0x4808c0` in,
+`0x4805d0` out; levels at `0xB92100`, about 1.4x apart) which takes 6 ticks (2 fast, 13 slow);
+all three are ignored until it ends. The patch answers yes for 6 ticks per wheel notch, so
+every notch is one level. A click on the wheel answers yes to the normal zoom for 7 ticks, so
+it also works while a move is under way, but not with Alt, which turns the view in interiors.
+Both come from the mouse messages in the window subclass.
 
 ## Diagnostics
 
