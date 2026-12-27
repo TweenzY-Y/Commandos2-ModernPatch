@@ -128,7 +128,7 @@ static void DrawMissionLoading(const HdLoading& l, uint16_t* px, int percent, co
     DrawMenuText(art, px, art.w, l.title, title);
 }
 
-static void ShowLoading(uintptr_t surf, const std::vector<uint16_t>& picture, int w, int h)
+static void ShowPicture(uintptr_t surf, const std::vector<uint16_t>& picture, int w, int h)
 {
     int pitch;
     const int screenW = At<int>(surf, 0x10), screenH = At<int>(surf, 0x14);
@@ -150,7 +150,7 @@ static void __fastcall Hook_LoadScreenUnlock(void* display, void* edx, void* loc
     const HdMenuArt& art = g_fuseLoading.art;
     std::vector<uint16_t> picture((size_t)art.w * art.h);
     DrawFuse(g_fuseLoading, picture.data(), LoadingPercent(screen), At<int>(screen, addr::LP_Kind) == 2, *(int*)addr::G_LoadSpark - 1);
-    ShowLoading((uintptr_t)display + addr::VD_Surface, picture, art.w, art.h);
+    ShowPicture((uintptr_t)display + addr::VD_Surface, picture, art.w, art.h);
 }
 
 static void __fastcall Hook_MissionLoadUnlock(void* display, void* edx, void* lock)
@@ -161,7 +161,7 @@ static void __fastcall Hook_MissionLoadUnlock(void* display, void* edx, void* lo
     const HdMenuArt& art = g_missionLoading.art;
     std::vector<uint16_t> picture((size_t)art.w * art.h);
     DrawMissionLoading(g_missionLoading, picture.data(), LoadingPercent(screen), g_missionLoadName.c_str());
-    ShowLoading((uintptr_t)display + addr::VD_Surface, picture, art.w, art.h);
+    ShowPicture((uintptr_t)display + addr::VD_Surface, picture, art.w, art.h);
 }
 
 // DATA\MISIONES\SB\PROGRESO2_SB_NOCTURNA -> loading-sb_nocturna

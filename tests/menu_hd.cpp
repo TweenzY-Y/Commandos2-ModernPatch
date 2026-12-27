@@ -486,6 +486,12 @@ int main(int argc, char** argv)
         }
     }
 
+    // Texts that open a mission.
+    {
+        CHECK(HistoryFolder("BH_SBN.GRL") == "history-sbn" && HistoryFolder("Rolling.grl").empty());
+        CHECK(HistoryFolder("BH_.GRL").empty() && HistoryFolder("BH_SBN").empty() && HistoryFolder(nullptr).empty());
+    }
+
     // The real pack, when its folder is given.
     if (argc > 1) {
         const std::string dir = argv[1];

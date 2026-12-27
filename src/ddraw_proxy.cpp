@@ -4657,6 +4657,7 @@ static void UseGogAddresses()
 #include "video_hd.h"
 #include "controls_hd.h"
 #include "loading_hd.h"
+#include "history_hd.h"
 #include "settings_menu.h"
 
 static void Init()
@@ -4723,7 +4724,7 @@ static void Init()
         sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);
         g_menuHdEnabled = GetPrivateProfileIntA(MOD_NAME, "HDMenuArt", 1, ini) != 0;
         if (g_menuHdEnabled) PatchScaledPauseOnce();   // shares its layout and mouse hooks
-        if (g_menuHdEnabled) { PatchVideos(); PatchLoadingScreens(); }
+        if (g_menuHdEnabled) { PatchVideos(); PatchLoadingScreens(); PatchHistoryPictures(); }
     }
     // Load the DirectDraw backend now, so cnc-ddraw can install its input
     // hooks before the game creates its DirectInput devices.
