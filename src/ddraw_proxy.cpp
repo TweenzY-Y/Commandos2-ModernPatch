@@ -4097,7 +4097,7 @@ namespace addr {
     static uintptr_t LoadScreenBegin = 0x4079d0, Site_LoadScreenBegin = 0x44c901;
     static uintptr_t LoadScreenBeginGeneric = 0x4075c0;
     static uintptr_t Sites_LoadScreenBeginGeneric[2] = { 0x44d4c5, 0x44e076 };
-    static uintptr_t LoadScreenDraw = 0x406af0, Site_LoadScreenDraw = 0x40799d;   // Steam only
+    static uintptr_t LoadScreenDraw = 0x406af0, Site_LoadScreenDraw = 0x40799d;
     // Loading screen object: percent done before the current phase / in it, kind (2 =
     // saving), 1 = only a line of text (saving during the mission).
     constexpr int LS_Done = 0x08, LS_Phase = 0x10, LS_Kind = 0x14, LS_TextOnly = 0x24;
@@ -4214,7 +4214,7 @@ static void PatchHDMenus()
     for (uintptr_t site : addr::Sites_LoadScreenBeginGeneric)
         ok += PatchBranch(site, addr::LoadScreenBeginGeneric, (void*)&Hook_LoadScreenBeginGeneric) ? 1 : 0;
     Log("HD pause menu: %d/7 patched\n", ok);
-    if (!g_gog) Log("save screen: %s\n", PatchBranch(addr::Site_LoadScreenDraw, addr::LoadScreenDraw, (void*)&Hook_LoadScreenDraw) ? "ok" : "site mismatch");
+    Log("save screen: %s\n", PatchBranch(addr::Site_LoadScreenDraw, addr::LoadScreenDraw, (void*)&Hook_LoadScreenDraw) ? "ok" : "site mismatch");
 }
 
 // ---------------------------------------------------------------------------
@@ -4360,6 +4360,7 @@ static void UseGogAddresses()
     MissionReload = 0x518ea0; Site_MissionReload = 0x464eb7;
     LoadScreenBegin = 0x4e1490; Site_LoadScreenBegin = 0x517935;
     LoadScreenBeginGeneric = 0x4e0d40; Sites_LoadScreenBeginGeneric[0] = 0x518fbf; Sites_LoadScreenBeginGeneric[1] = 0x51a519;
+    LoadScreenDraw = 0x4e0ee0; Site_LoadScreenDraw = 0x4e0ea5;
     VideoSetMode = 0x40ee70;
     // interface scaling (root window vtable: taken at runtime)
     VT_RootWindow = 0;
