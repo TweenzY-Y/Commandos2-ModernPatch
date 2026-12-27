@@ -434,9 +434,9 @@ to the `0x202` case, as the game already does for `0x20A`/`0x204`. Applied indep
 ### Game bug: no mission starts after an incorrect key
 
 The Missions screen (`CPantallaMenuMisiones`) keeps the last key entered in KEYED MISSION
-and tries it on every start (`0x7c36a0`). An emptied field does not replace it
-(`0x885d40` ignores blank text), so after an incorrect key every start ends in "INCORRECT
-KEY". The patch clears the key and the field at the call that opens the message
-(`0x7c37e6`). Once the message is answered the game repeats the click on Start Game and
-gets to that call again; only then is the key cleared, because without a key the repeated
-click would start the selected mission. Steam version. Applied independent of `Enabled`.
+and tries it on every start (`0x7c36a0`, GOG `0x48e060`). An emptied field does not replace
+it (`0x885d40`, GOG `0x8e1730`, ignores blank text), so after an incorrect key every start
+ends in "INCORRECT KEY". The patch clears the key and the field at the call that opens the
+message (`0x7c37e6`, GOG `0x48e1a2`). Once the message is answered the game repeats the
+click on Start Game and gets to that call again; only then is the key cleared, because
+without a key the repeated click would start the selected mission. Applied independent of `Enabled`.

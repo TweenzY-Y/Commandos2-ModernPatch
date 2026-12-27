@@ -55,7 +55,7 @@ It also fixes several bugs of the original game at modern resolutions.
   the end of its own buffers).
 - Quick repeated clicks in the inventory were ignored (picking up and dropping an item).
 - After an incorrect key in KEYED MISSION no mission could be started, even with the field
-  emptied. The incorrect key is now cleared (Steam version).
+  emptied. The incorrect key is now cleared.
 - The cheat password changed in the Steam version: both `PYROFOREVER` and the classic
   `GONZOANDJON` work, or enable cheats with `Cheats=1`.
 
