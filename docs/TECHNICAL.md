@@ -319,6 +319,17 @@ the main viewer the patch stores the zoom relative to the scene's default when t
 changes, separately for outdoor maps and interiors, and passes the remembered zoom when
 the caller asks for the default. The memory is reset when the mission changes.
 
+## Mouse wheel zoom
+
+Once per tick the mission view's update asks the input object (`CJuego+0xB4`) which actions
+of the key mapping are held: `0x79b340` (GOG `0x470b30`; thiscall: action, `ret 4`). The
+actions are the entries of the name table at `0xBD58C0`: 0/1 = fast/slow, 2 = `ZOOM_IN`,
+3 = `ZOOM_OUT`, 4 = `ZOOM_NORMAL`, 5–8 = scrolling. Zooming in is asked at `0x439dca` (GOG
+`0x515ca6`), zooming out at `0x439ef7` (GOG `0x515de4`); each tick changes the scale by 5%
+(8.5% fast, 1.5% slow) within the game's limits, and once it stops the game goes on to the
+next of its zoom levels, about 1.4x apart. The patch answers yes there for 6 ticks per wheel
+notch (one level), taken from `WM_MOUSEWHEEL` in the window subclass.
+
 ## Diagnostics
 
 Always on: a vectored exception handler logs access violations inside the game code

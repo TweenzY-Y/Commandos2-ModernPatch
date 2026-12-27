@@ -95,6 +95,7 @@ struct Config {
     bool camera = true;
     bool objects = true;
     bool mouse = true;
+    bool wheelZoom = true;        // the mouse wheel zooms in missions
     int hdW = 1920, hdH = 1080;   // resolution used for the game's HD video mode
     int pauseScale = 1;           // 0 = centred 640x480, 1 = stretched full screen, 2 = fit height (4:3)
     bool hdMenus = true;          // pause menu & briefing in game resolution (centred)
@@ -142,6 +143,7 @@ static void LoadConfig()
         WritePrivateProfileStringA(MOD_NAME,"Camera", "1", ini);
         WritePrivateProfileStringA(MOD_NAME,"Objects", "1", ini);
         WritePrivateProfileStringA(MOD_NAME,"Mouse", "1", ini);
+        WritePrivateProfileStringA(MOD_NAME,"WheelZoom", "1", ini);
         WritePrivateProfileStringA(MOD_NAME,"HDResolution", "1920x1080", ini);
         WritePrivateProfileStringA(MOD_NAME,"CncDDraw", "1", ini);
         WritePrivateProfileStringA(MOD_NAME,"Menus", "1", ini);
@@ -155,6 +157,7 @@ static void LoadConfig()
     g_cfg.camera = GetPrivateProfileIntA(MOD_NAME,"Camera", 1, ini) != 0;
     g_cfg.objects = GetPrivateProfileIntA(MOD_NAME,"Objects", 1, ini) != 0;
     g_cfg.mouse = GetPrivateProfileIntA(MOD_NAME,"Mouse", 1, ini) != 0;
+    g_cfg.wheelZoom = GetPrivateProfileIntA(MOD_NAME,"WheelZoom", 1, ini) != 0;
     char res[32];
     g_cfg.cnc = GetPrivateProfileIntA(MOD_NAME,"CncDDraw", 1, ini) != 0;
     g_cfg.menus = GetPrivateProfileIntA(MOD_NAME,"Menus", 1, ini) != 0;
@@ -1639,6 +1642,62 @@ static void PatchZoomMemory()
     Log("zoom memory hook: %s\n", ok ? "ok" : "failed");
 }
 
+// ---------------------------------------------------------------------------
+// Mouse wheel zoom. Once per tick the mission view asks whether the keys of the
+// actions ZOOM_IN and ZOOM_OUT are held (thiscall: action; ret 4). A turn of the
+// wheel answers yes for a few ticks, so the game's own zoom runs with its limits.
+// ---------------------------------------------------------------------------
+namespace addr {
+    static uintptr_t ActionHeld      = 0x79b340;
+    static uintptr_t Site_ZoomInHeld = 0x439dca, Site_ZoomOutHeld = 0x439ef7;
+}
+// The game zooms 5% per tick and, once it stops, goes on to the next of its zoom
+// levels, about 1.4x apart. Six ticks (1.34x) make every notch one level.
+constexpr int WheelTicksPerNotch = 6;
+constexpr int WheelPerTick = WHEEL_DELTA / WheelTicksPerNotch;
+constexpr int WheelMaxPending = 4 * WHEEL_DELTA;             // a fast spin does not go on for long
+constexpr double WheelTimeoutMs = 500;                       // the view stopped asking (cutscene): forget the rest
+typedef bool(__fastcall* PFN_ActionHeld)(void* input, void* edx, int action);
+static int g_wheelPending = 0;      // > 0 zooms in, < 0 zooms out
+static double g_wheelTime = 0;      // last turn or zoomed tick
+
+static void WheelZoomTurn(int delta)
+{
+    if (!g_cfg.wheelZoom || !IsInGame()) return;
+    const bool turnedBack = (delta > 0) != (g_wheelPending > 0);
+    if (turnedBack || NowMs() - g_wheelTime > WheelTimeoutMs) g_wheelPending = 0;
+    g_wheelPending += delta;
+    if (g_wheelPending > WheelMaxPending) g_wheelPending = WheelMaxPending;
+    if (g_wheelPending < -WheelMaxPending) g_wheelPending = -WheelMaxPending;
+    g_wheelTime = NowMs();
+}
+
+static bool WheelZoomTick(int direction)
+{
+    if (NowMs() - g_wheelTime > WheelTimeoutMs) g_wheelPending = 0;
+    if (g_wheelPending * direction < WheelPerTick) return false;
+    g_wheelPending -= direction * WheelPerTick;
+    g_wheelTime = NowMs();
+    return true;
+}
+
+static bool __fastcall Hook_ZoomInHeld(void* input, void* edx, int action)
+{
+    return WheelZoomTick(1) || ((PFN_ActionHeld)addr::ActionHeld)(input, edx, action);
+}
+
+static bool __fastcall Hook_ZoomOutHeld(void* input, void* edx, int action)
+{
+    return WheelZoomTick(-1) || ((PFN_ActionHeld)addr::ActionHeld)(input, edx, action);
+}
+
+static void PatchWheelZoom()
+{
+    const bool ok = PatchBranch(addr::Site_ZoomInHeld, addr::ActionHeld, (void*)&Hook_ZoomInHeld) &&
+                    PatchBranch(addr::Site_ZoomOutHeld, addr::ActionHeld, (void*)&Hook_ZoomOutHeld);
+    Log("mouse wheel zoom hooks: %s\n", ok ? "ok" : "failed");
+}
+
 // One extra rendered frame between logic ticks, replicating WinMain's sequence.
 static void DrawFrameExtra(uintptr_t juego, uintptr_t wm, float alpha)
 {
@@ -1857,6 +1916,7 @@ static LRESULT CALLBACK PauseWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
         if (UiMapPoint(x, y)) lp = MAKELPARAM(x, y);   // enlarged interface
     }
+    if (msg == WM_MOUSEWHEEL) WheelZoomTurn((short)HIWORD(wp));
     return CallWindowProcA(g_origWndProc, h, msg, wp, lp);
 }
 
@@ -4368,6 +4428,8 @@ static void UseGogAddresses()
     // zoom memory
     ShowScene = 0x51e780; ShowScene_Resume = 0x51e785; G_SceneOwner = 0xB64A28; SceneListOffset = 0x79c;
     Game_ShowScene = (PFN_ShowScene)&Orig_ShowSceneGog;
+    // mouse wheel zoom
+    ActionHeld = 0x470b30; Site_ZoomInHeld = 0x515ca6; Site_ZoomOutHeld = 0x515de4;
 
     Game_Update = (PFN_Void0)Update; Game_Frame = (PFN_Void1)Frame;
     Game_CanvasInit = (PFN_Int1)CanvasInit; Game_CanvasReset = (PFN_Void0)CanvasReset;
@@ -4470,6 +4532,7 @@ static void Init()
     }
     Log("text caret hooks installed: %d/%d\n", caretOk, caretSites);
     PatchZoomMemory();
+    PatchWheelZoom();
     int projOk = 0;
     for (uintptr_t site : addr::Site_ObjProject)
         projOk += PatchBranch(site, addr::ObjProject, (void*)&Hook_ObjProject) ? 1 : 0;
