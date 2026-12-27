@@ -1,7 +1,7 @@
 // HD pictures with the text that opens a mission, part of ddraw_proxy.cpp
 //
 // They come from <game>\Commandos2-ModernPatch\hd\history-<mission>. The mission's
-// script shows the original in the middle of the screen, in the mission's resolution.
+// script shows the original on a 640x480 screen, which video_hd.h changes to HD.
 #pragma once
 
 namespace addr {
@@ -30,6 +30,7 @@ static void __fastcall Hook_BriefingPictureDraw(void* line, void* edx, void* can
     const uintptr_t surf = canvas ? *(uintptr_t*)canvas : 0;
     if (!wanted.empty() && wanted != name) { name = wanted; art = HdMenuArt(name.c_str()); }
     if (!surf || wanted.empty() || !MenuArtReady(art)) { Game_BriefingPictureDraw(line, edx, canvas); return; }
+    g_sceneDrawn = true;
     ShowPicture(surf, art.normal, art.w, art.h);
 }
 

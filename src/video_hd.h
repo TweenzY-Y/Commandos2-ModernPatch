@@ -84,11 +84,21 @@ static void CurrentDisplay(int* w, int* h)
 }
 
 // The scenes only say where the original starts, at its own size, on a 640x480 screen
-// before a mission and on the mission's afterwards.
+// before a mission and on the mission's afterwards. So do the pictures of history_hd.h.
 static void* g_scenePlayer;       // playing an HD video
-static bool g_sceneDrawn;         // in the last frame
+static bool g_sceneDrawn;         // an HD video or picture, in the last frame
 static bool g_sceneChangedMode;   // from 640x480
 static uintptr_t g_sceneScreen;
+
+static void SceneSetMode()
+{
+    int w, h;
+    CurrentDisplay(&w, &h);
+    if (w != 640 || h != 480) return;
+    g_sceneChangedMode = true;
+    g_sceneScreen = CurrentScreen(*(uintptr_t*)addr::G_Juego);
+    MenuHdSetMode(1920, 1080);
+}
 
 static int __fastcall Hook_SceneVideoStep(void* player, void* edx)
 {
@@ -96,17 +106,12 @@ static int __fastcall Hook_SceneVideoStep(void* player, void* edx)
     const int videoW = At<int>(p, addr::VP_Width), videoH = At<int>(p, addr::VP_Height);
     if (!strncmp(&At<char>(p, addr::VP_Path), MOD_NAME, sizeof(MOD_NAME) - 1) && videoW > 0 && videoH > 0) {
         g_sceneDrawn = true;
-        int w, h;
-        CurrentDisplay(&w, &h);
         if (g_scenePlayer != player) {
             g_scenePlayer = player;
-            g_sceneScreen = CurrentScreen(*(uintptr_t*)addr::G_Juego);
-            g_sceneChangedMode = w == 640 && h == 480;
-            if (g_sceneChangedMode) {
-                MenuHdSetMode(1920, 1080);
-                CurrentDisplay(&w, &h);
-            }
+            SceneSetMode();
         }
+        int w, h;
+        CurrentDisplay(&w, &h);
         At<VideoRect>(p, addr::VP_Rect) = FitVideo(videoW, videoH, w, h);
         At<uint8_t>(p, addr::VP_OwnSize) = 0;   // use the rectangle's
     }
@@ -117,12 +122,14 @@ static int __fastcall Hook_SceneVideoStep(void* player, void* edx)
 // briefing, so a scene is over (or skipped) when it is no longer drawn.
 static void SceneVideoUpdate()
 {
-    if (g_scenePlayer && !g_sceneDrawn) {
+    if (g_sceneDrawn && !g_scenePlayer) SceneSetMode();    // a picture, which is drawn with the frame locked
+    if (!g_sceneDrawn && (g_scenePlayer || g_sceneChangedMode)) {
         g_scenePlayer = nullptr;
         int w, h;
         CurrentDisplay(&w, &h);
         // Another screen has already set its own resolution.
         if (g_sceneChangedMode && w == 1920 && h == 1080 && CurrentScreen(*(uintptr_t*)addr::G_Juego) == g_sceneScreen) MenuHdSetMode(640, 480);
+        g_sceneChangedMode = false;
     }
     g_sceneDrawn = false;
 }
