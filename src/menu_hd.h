@@ -42,6 +42,7 @@ namespace addr {
     // The screens after a mission, and the object that has them; J_Notices of the game.
     static uintptr_t VT_Notices      = 0xB1662C;
     static uintptr_t VT_NoticeDone   = 0xB17ADC;  // CPantallaAvisoMisionCompleta
+    static uintptr_t VT_NoticeFailed = 0xB17BBC;  // CPantallaAvisoMisionFracasada
     static uintptr_t VT_NoticeScore  = 0xB1793C;  // CPantallaAvisoIntendenciaScore
     static uintptr_t VT_ScorePanel   = 0xB18C64;  // CPantallaMenuScore: the same one in the main menu, same +0x94
     static uintptr_t PreviousRank    = 0x4168D0;  // thiscall(player): before the mission
@@ -146,6 +147,7 @@ static HdMenuArt g_menuArts[] = {
 // Drawn over any of them; black pixels are transparent.
 static HdMenuArt g_confirmArt = { "confirm" }, g_noticeArt = { "notice" };
 static HdMenuArt g_doneArt = { "completed" }, g_scoreArt = { "results" }, g_awardArt = { "congratulations" };
+static HdMenuArt g_failedArt = { "failed" };
 static HdMenuArt* g_menuArt = nullptr;   // of the screen being shown while g_menuHdActive
 static bool g_menuHdEnabled = false;
 // A place on the original screens where nothing reacts to the mouse.
@@ -583,6 +585,7 @@ static uintptr_t CurrentNotice(uintptr_t screen, HdMenuArt** art)
     const uintptr_t notice = At<uintptr_t>(screen, addr::NT_Current);
     if (!notice) return 0;
     if (*(uintptr_t*)notice == addr::VT_NoticeDone) *art = &g_doneArt;
+    if (*(uintptr_t*)notice == addr::VT_NoticeFailed) *art = &g_failedArt;
     if (*(uintptr_t*)notice == addr::VT_NoticeScore) *art = ScoreArt();
     return *art ? notice : 0;
 }
@@ -1356,7 +1359,7 @@ static void MenuHdComposite(void* canvas)
     else if (list) DrawPlayers(art, px, pitch, list, over);
     if (art.medals) DrawMedals(art, px, pitch, over);
     if (art.medalW) DrawResults(art, px, pitch);
-    if (art.notice.right) DrawMenuText(art, px, pitch, art.notice, PlainText(At<const char*>(mainMenu, addr::NT_Text)).c_str());
+    if (art.notice.right) DrawMenuText(art, px, pitch, art.notice, PlainText(At<const char*>(mainMenu, addr::NT_Text)).c_str(), TextLines);
     if (popup) DrawPopup(art, px, pitch, popup, MenuBlocksGame() ? POINT{ -1, -1 } : mouse);
     if (!fits) StretchPicture(px, art.w, art.h, screen, screenPitch, screenW, screenH);
     UnlockSurface(surf);
