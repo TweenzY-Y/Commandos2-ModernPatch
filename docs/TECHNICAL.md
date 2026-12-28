@@ -167,6 +167,27 @@ Inventory drag: inventory manager `[[0xBD57F0]]`, grid window `+0x4C`
 item is drawn by the manager's draw `0x8a00b0` at `+0x58/+0x5C`. These are shifted by
 the cursor movement since the tick during extra frames.
 
+The yellow ring under the mouse is an object of the map: a `CVisualGraficoSprite` (vtable
+`0xafcefc`) with 15 pictures of 38x38 of `CURMUNDO.GRL`, 6 degrees of turn and 2 ticks each. The
+object that `0x437d30` gets has the ring at `+0x30`; of the ring, `+4` is the visual, `+0x58` the
+frame and `+0x5c` the ticks. `src/ring_hd.h` hooks the visual's draw (entry 15 `0x800f90`), only
+for that visual, and works the ring out for each pixel of the screen, turning also between ticks. The scaled
+blitter `0x7d4280` still clips and places it: entry 5 of the picture that it gets returns the
+function that paints a row. The mask of what stands in front is read at the scale of the map
+(0 shown, 1 half, others hidden). About 0.5 ms at 4x. GOG: vtable `0xaec154`, draw `0x941610`,
+blitter `0x4328c0`, tick `0x516080`; same fields.
+
+The other pointers are the 589 pictures of `CURSORES.GRL`, drawn pixel by pixel at any
+resolution. `src/pointer_hd.h` replaces them with the ones that the Modding Toolkit
+(`tools/hd-pointer`) makes 4x larger, `hd\pointer.bin`, reduced to the size of the interface
+(`UIScale`): `C2HP`, version, count and scale; for each picture its size and anchor in the game
+and the offset of its premultiplied `0xAARRGGBB` pixels, 0 to leave the original. The cursor
+(`CJuego+0xD0`) has its picture at `+8`; both draws (`0x81e990` and the immediate `0x81e910`)
+clip, save what is behind and paint from that, so it is changed only while they run. A picture is
+known by its place in the gallery: `CJuego+0xC8`, first field; count at `+4`, list at `+0x20`.
+Without the file, or with `UIScale=1`, the original is drawn. The GOG version has the same fields;
+there also the inner draw `0x90ad70` is called directly, so that call is covered too.
+
 ## Resolution
 
 Video mode index at options (`0xBCBADC`) `+0x54`: 0–3 = 640×480, 800×600, 1024×768 and

@@ -783,6 +783,7 @@ static void __fastcall Hook_Frame(void* self, void* edx, void* canvas)
 #include <map>
 #include <set>
 #include <algorithm>
+#include <memory>
 
 
 namespace diag {
@@ -1277,9 +1278,13 @@ namespace addr {
 }
 static PFN_Void0 Game_CursorAnimTick = (PFN_Void0)addr::CursorAnimTick;
 
+static void NoteRing(void* self);
+
 static void __fastcall Hook_CursorAnimTick(void* self, void* edx)
 {
-    if (!g_inExtraFrame) Game_CursorAnimTick(self, edx);
+    if (g_inExtraFrame) return;
+    Game_CursorAnimTick(self, edx);
+    NoteRing(self);
 }
 
 // Inventory pick-up shine (bonus books): the inventory manager's draw (0x8a00b0)
@@ -2110,6 +2115,9 @@ namespace addr {
     static uintptr_t Site_DrawCursorJmp = 0x791138;    // jmp in CJuego::DrawCursor
 }
 static void DrawRealCursor(void* canvas);
+static void DrawPointer(void* cur, void* canvas);
+static void DrawPointerNow(void* cur);
+template <class Draw> static void WithHdPointer(void* cur, Draw draw);
 static int g_uiLastCount = 0;   // enlarged interface areas shown in the last frame
 static bool UiCursorMapped();
 static bool MenuBlocksGame();
@@ -2128,7 +2136,7 @@ static void __fastcall Hook_DrawCursor(void* cur, void* edx, void* canvas)
         if (!g_pauseCaptured) DrawRealCursor(canvas);
         return;
     }
-    ((PFN_Void1)addr::DrawCursor)(cur, edx, canvas);
+    DrawPointer(cur, canvas);
 }
 
 static void DrawRealCursor(void* canvas)
@@ -2141,7 +2149,7 @@ static void DrawRealCursor(void* canvas)
     if (g_gameWnd) ScreenToClient(g_gameWnd, &p);
     int sx = At<int>(cur, 0xc), sy = At<int>(cur, 0x10);
     At<int>(cur, 0xc) = p.x; At<int>(cur, 0x10) = p.y;
-    ((PFN_Void1)addr::DrawCursor)((void*)cur, nullptr, canvas);
+    DrawPointer((void*)cur, canvas);
     At<int>(cur, 0xc) = sx; At<int>(cur, 0x10) = sy;
 }
 
@@ -2331,7 +2339,7 @@ namespace addr {
 static void __fastcall Hook_CursorDrawNow(void* cur, void* edx)
 {
     if (MenuBlocksGame()) return;
-    ((PFN_Void0)addr::CursorDrawNow)(cur, edx);
+    DrawPointerNow(cur);
 }
 // GOG build: the position-change paths call the inner draw (0x90ad70, thiscall
 // with 3 arguments) directly.
@@ -2343,7 +2351,7 @@ typedef void(__fastcall* PFN_Void3)(void* self, void* edx, void* a1, void* a2, v
 static void __fastcall Hook_CursorDrawInner(void* cur, void* edx, void* a1, void* a2, void* a3)
 {
     if (MenuBlocksGame()) return;
-    ((PFN_Void3)addr::CursorDrawInner)(cur, edx, a1, a2, a3);
+    WithHdPointer(cur, [&] { ((PFN_Void3)addr::CursorDrawInner)(cur, edx, a1, a2, a3); });
 }
 
 static bool g_cursorReadHooks = false;
@@ -4279,6 +4287,8 @@ static bool IsGogBuild()
            !IsBadReadPtr((void*)0xAEB914, 4) && *(uint32_t*)0xAEB914 == 0x520930;
 }
 
+#include "ring_hd.h"
+
 static void UseGogAddresses()
 {
     using namespace addr;
@@ -4313,6 +4323,7 @@ static void UseGogAddresses()
     Site_CursorDrawNow = 0; CursorDrawNow = 0;
     Sites_CursorDrawInner[0] = 0x90ac69; Sites_CursorDrawInner[1] = 0x90ad5f; CursorDrawInner = 0x90ad70;
     IAT_GetCursorPos = 0xBAAC14;
+    VT_VisualSprite = 0xAEC154; RingBlit = 0x4328c0;
     // not available: faster water rendering (inlined in this build)
     // HD pause menu
     VT_MenuInGame = 0xAE8E60; Site_PauseWorld = 0x464168; MisionDraw = 0x51c810; Site_PauseScreenSz = 0x464178;
@@ -4377,6 +4388,7 @@ static void UseGogAddresses()
     Game_ObjProject = (PFN_Project)ObjProject;
 }
 
+#include "pointer_hd.h"
 #include "settings_menu.h"
 
 static void Init()
@@ -4432,6 +4444,8 @@ static void Init()
         if (GetPrivateProfileIntA(MOD_NAME, "Optimizations", 1, ini)) PatchPerformance();
     }
     if (g_cfg.hdMenus) PatchHDMenus();
+    PatchRing();
+    FindPointers();
     if (g_cfg.hdMenus && g_cfg.pauseScale) PatchScaledPauseOnce();
     // Load the DirectDraw backend now, so cnc-ddraw can install its input
     // hooks before the game creates its DirectInput devices.

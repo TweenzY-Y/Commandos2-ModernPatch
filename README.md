@@ -46,6 +46,9 @@ It also fixes several bugs of the original game at modern resolutions.
 - No black screens when the game switches resolution — borderless full screen through
   the bundled [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw). Loading screens fill
   the screen.
+- The yellow ring under the mouse is drawn sharp at any zoom. The mouse pointers too, at the size
+  of the interface, once made with the
+  [Modding Toolkit](https://github.com/brunoborta/Commandos2-ModdingToolkit) (Generate pointers).
 
 **Fixes for bugs of the original game**
 - Crash when zooming in at resolutions above 1280×720, and right after a mission loads at
