@@ -4411,6 +4411,7 @@ static void Init()
     } else if (IsGogBuild()) {
         g_gog = true;
         UseGogAddresses();
+        SetCurrentDirectoryA(g_dir);   // Steam starts its Legacy version in the folder above, with the other version's DATA
         if (g_cfg.debug > 1) g_cfg.debug = 1;
         Log("game version: GOG / original 2001 build (no water rendering optimization)\n");
     } else {

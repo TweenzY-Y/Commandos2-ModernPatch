@@ -53,6 +53,7 @@ It also fixes several bugs of the original game at modern resolutions.
 - Holes and smeared areas in the map when zoomed out at high resolutions.
 - Rare crashes during missions, for example when an alarm goes off (the game read past
   the end of its own buffers).
+- The Steam "Legacy Version" crashed when started from Steam, which starts it in the wrong folder.
 - Quick repeated clicks in the inventory were ignored (picking up and dropping an item).
 - The cheat password changed in the Steam version: both `PYROFOREVER` and the classic
   `GONZOANDJON` work, or enable cheats with `Cheats=1`.
@@ -90,6 +91,7 @@ applies its changes in memory while the game runs.
    `C:\Program Files (x86)\Steam\steamapps\common\Commandos 2 Men of Courage`).
    You should end up with `ddraw.dll` and `Commandos2-ModernPatch.ini` next to
    `Comm2.exe`, plus a `Commandos2-ModernPatch` folder.
+   For the Steam "Legacy Version", extract it into the `Legacy` folder instead.
 3. Start the game normally (Steam or GOG Galaxy).
 4. For Full HD: in the game's video options choose the last mode, e.g. **1920x1080 (16:9)**
    — an extra mode added by the patch with the resolution set in `HDResolution` (default
