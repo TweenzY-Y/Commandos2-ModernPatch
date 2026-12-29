@@ -174,7 +174,7 @@ frame and `+0x5c` the ticks. `src/ring_hd.h` hooks the visual's draw (entry 15 `
 for that visual, and works the ring out for each pixel of the screen, turning also between ticks. The scaled
 blitter `0x7d4280` still clips and places it: entry 5 of the picture that it gets returns the
 function that paints a row. The mask of what stands in front is read at the scale of the map
-(0 shown, 1 half, others hidden). About 0.5 ms at 4x. GOG: vtable `0xaec154`, draw `0x941610`,
+(0 shown, 1 half, others hidden). With smoothing off the original is drawn. About 0.5 ms at 4x. GOG: vtable `0xaec154`, draw `0x941610`,
 blitter `0x4328c0`, tick `0x516080`; same fields.
 
 The other pointers are the 589 pictures of `CURSORES.GRL`, drawn pixel by pixel at any
@@ -185,7 +185,7 @@ and the offset of its premultiplied `0xAARRGGBB` pixels, 0 to leave the original
 (`CJuego+0xD0`) has its picture at `+8`; both draws (`0x81e990` and the immediate `0x81e910`)
 clip, save what is behind and paint from that, so it is changed only while they run. A picture is
 known by its place in the gallery: `CJuego+0xC8`, first field; count at `+4`, list at `+0x20`.
-Without the file, or with `UIScale=1`, the original is drawn. The GOG version has the same fields;
+Without the file, with `UIScale=1` or with smoothing off, the original is drawn. The GOG version has the same fields;
 there also the inner draw `0x90ad70` is called directly, so that call is covered too.
 
 ## Resolution

@@ -51,6 +51,9 @@ int main()
     uint32_t seen = 0;
     WithHdPointer(cursor, [&] { seen = ((PointerPicture*)(uintptr_t)cursor[2])->w; });
     CHECK(seen == 6 && cursor[2] == (uint32_t)(uintptr_t)own);
+    g_active = false;                                                  // the patch turned off
+    WithHdPointer(cursor, [&] { CHECK(cursor[2] == (uint32_t)(uintptr_t)own); });
+    g_active = true;
     cursor[2] = (uint32_t)(uintptr_t)other;
     WithHdPointer(cursor, [&] { CHECK(cursor[2] == (uint32_t)(uintptr_t)other); });
     window[2] = 480;                                                   // the interface has its own size there

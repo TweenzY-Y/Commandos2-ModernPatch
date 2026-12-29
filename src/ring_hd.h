@@ -7,6 +7,7 @@
 
 namespace addr {
     static uintptr_t VT_VisualSprite = 0xAFCEFC;    // CVisualGraficoSprite; its entry 15 draws it
+    static uintptr_t VisualSpriteDraw = 0x800f90;
     static uintptr_t RingBlit = 0x7d4280;
     constexpr int RG_Of = 0x30;                     // of what the animation tick gets: the ring
     constexpr int RG_Visual = 4, RG_Frame = 0x58, RG_Ticks = 0x5c;   // 15 frames of 2 ticks each
@@ -135,7 +136,7 @@ static PFN_VisualDraw Game_RingDraw = nullptr;
 static uint32_t __fastcall Hook_RingDraw(void* visual, void* edx, uint32_t target, uint32_t view, uint32_t a3, uint32_t camera, void* mask)
 {
     const int* rect = (const int*)((uintptr_t)visual + addr::RG_Rect + view * 16);
-    if ((uintptr_t)visual != g_ringVisual || view >= 4 || rect[2] != kRingSide || rect[3] != kRingSide)
+    if (!g_active || (uintptr_t)visual != g_ringVisual || view >= 4 || rect[2] != kRingSide || rect[3] != kRingSide)
         return Game_RingDraw(visual, edx, target, view, a3, camera, mask);
 
     const float* at = (const float*)(uintptr_t)camera;   // corner of the screen in the map's pixels; zoom
@@ -161,5 +162,10 @@ static void NoteRing(void* self)
 
 static void PatchRing()
 {
-    Game_RingDraw = (PFN_VisualDraw)PatchVtable(addr::VT_VisualSprite, 15, (void*)&Hook_RingDraw);
+    static const uint8_t blit[] = { 0x83, 0xEC, 0x44, 0x55, 0x8B, 0x6C, 0x24, 0x58 };
+    static const uint8_t blitGog[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x5C, 0x53, 0x89 };
+    const bool ok = *(uintptr_t*)(addr::VT_VisualSprite + 15 * 4) == addr::VisualSpriteDraw
+        && !memcmp((void*)addr::RingBlit, g_gog ? blitGog : blit, sizeof(blit));
+    if (ok) Game_RingDraw = (PFN_VisualDraw)PatchVtable(addr::VT_VisualSprite, 15, (void*)&Hook_RingDraw);
+    Log("sharp ground ring: %s\n", ok ? "ok" : "unexpected bytes, not applied");
 }

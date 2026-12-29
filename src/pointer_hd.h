@@ -106,7 +106,7 @@ static PointerPicture* PointerAt(size_t index, float size)
 
 static PointerPicture* HdPointerOf(uintptr_t cursor)
 {
-    if (g_pointers.empty()) return nullptr;
+    if (!g_active || g_pointers.empty()) return nullptr;
     const uintptr_t game = *(uintptr_t*)addr::G_Juego, picture = At<uintptr_t>(cursor, addr::CU_Picture), window = At<uintptr_t>(cursor, addr::CU_Window);
     const uintptr_t holder = game ? At<uintptr_t>(game, addr::JG_Pointers) : 0, gallery = holder ? *(uintptr_t*)holder : 0;
     if (!picture || !window || !gallery || At<uint32_t>(gallery, addr::GL_Count) != g_pointers.size()) return nullptr;

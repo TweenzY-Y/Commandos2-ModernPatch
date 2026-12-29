@@ -4323,7 +4323,7 @@ static void UseGogAddresses()
     Site_CursorDrawNow = 0; CursorDrawNow = 0;
     Sites_CursorDrawInner[0] = 0x90ac69; Sites_CursorDrawInner[1] = 0x90ad5f; CursorDrawInner = 0x90ad70;
     IAT_GetCursorPos = 0xBAAC14;
-    VT_VisualSprite = 0xAEC154; RingBlit = 0x4328c0;
+    VT_VisualSprite = 0xAEC154; VisualSpriteDraw = 0x941610; RingBlit = 0x4328c0;
     // not available: faster water rendering (inlined in this build)
     // HD pause menu
     VT_MenuInGame = 0xAE8E60; Site_PauseWorld = 0x464168; MisionDraw = 0x51c810; Site_PauseScreenSz = 0x464178;
