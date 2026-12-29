@@ -1666,7 +1666,7 @@ static double g_wheelTime = 0;      // last turn, click or zoomed tick
 
 static void WheelZoomTurn(int delta)
 {
-    if (!g_cfg.wheelZoom || !IsInGame()) return;
+    if (!g_active || !g_cfg.wheelZoom || !IsInGame()) return;
     const bool turnedBack = (delta > 0) != (g_wheelPending > 0);
     if (turnedBack || NowMs() - g_wheelTime > WheelTimeoutMs) g_wheelPending = 0;
     g_wheelClickTicks = 0;
@@ -1679,7 +1679,7 @@ static void WheelZoomTurn(int delta)
 static void WheelZoomClick()
 {
     const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;   // Alt + middle button turns the view in interiors
-    if (!g_cfg.wheelZoom || alt || !IsInGame()) return;
+    if (!g_active || !g_cfg.wheelZoom || alt || !IsInGame()) return;
     g_wheelPending = 0;
     g_wheelClickTicks = WheelClickTicks;
     g_wheelTime = NowMs();

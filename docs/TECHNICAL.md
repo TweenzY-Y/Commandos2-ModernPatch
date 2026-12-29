@@ -331,7 +331,7 @@ actions are the entries of the name table at `0xBD58C0`: 0/1 = fast/slow, 2 = `Z
 all three are ignored until it ends. The patch answers yes for 6 ticks per wheel notch, so
 every notch is one level. A click on the wheel answers yes to the normal zoom for 7 ticks, so
 it also works while a move is under way, but not with Alt, which turns the view in interiors.
-Both come from the mouse messages in the window subclass.
+Both come from the mouse messages in the window subclass. Not applied with `Enabled=0`.
 
 ## Diagnostics
 
