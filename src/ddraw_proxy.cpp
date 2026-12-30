@@ -4772,7 +4772,7 @@ static void Init()
     if (g_cfg.hdMenus && g_cfg.cnc && !g_gog) {
         char ini[MAX_PATH];
         sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);
-        g_menuHdEnabled = GetPrivateProfileIntA(MOD_NAME, "HDMenuArt", 1, ini) != 0;
+        g_menuHdEnabled = g_cfg.enabled && GetPrivateProfileIntA(MOD_NAME, "HDMenuArt", 1, ini) != 0;
         if (g_menuHdEnabled) PatchScaledPauseOnce();   // shares its layout and mouse hooks
         if (g_menuHdEnabled) { PatchVideos(); PatchLoadingScreens(); PatchHistoryPictures(); }
     }

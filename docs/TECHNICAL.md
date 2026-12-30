@@ -253,7 +253,7 @@ immediately on mouse moves (`0x81ea20` → `0x81e830`).
 
 Steam version, with cnc-ddraw. The Modding Toolkit makes the pictures from the player's own game, in
 `Commandos2-ModernPatch\hd`. A screen without its folder there is drawn by the game as before, and
-`HDMenuArt=0` (not in the ini by default) turns all of them off.
+`HDMenuArt=0` (not in the ini by default) turns all of them off, like starting the game with `Enabled=0`.
 
 The game keeps running its own 640x480 screen underneath. The patch draws the finished picture over
 it and translates the mouse from the new controls to the old ones, and writes the names, lists
