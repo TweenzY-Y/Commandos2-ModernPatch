@@ -249,6 +249,19 @@ real mouse position (`0x793199`, `0x791138`). `GetCursorPos` for logic (`0x8e156
 menu space; the arrow poll `0x402e41` is not, because the game also draws the arrow
 immediately on mouse moves (`0x81ea20` → `0x81e830`).
 
+## HD menus
+
+Steam version, with cnc-ddraw. The Modding Toolkit makes the pictures from the player's own game, in
+`Commandos2-ModernPatch\hd`. A screen without its folder there is drawn by the game as before, and
+`HDMenuArt=0` (not in the ini by default) turns all of them off.
+
+The game keeps running its own 640x480 screen underneath. The patch draws the finished picture over
+it and translates the mouse from the new controls to the old ones, and writes the names, lists
+and values that change with a font of the pack. The files of each part are listed at the top of its
+header: `src/menu_hd.h` (screens), `controls_hd.h` (Configure Controls, which edits the key mapping
+itself), `back_hd.h` (BACK button), `loading_hd.h`, `history_hd.h` (texts that open a mission),
+`photo_hd.h` (torn photos) and `video_hd.h` (videos, played instead of `DATA\WOFIP`).
+
 ## Interface scaling (`UIScale`)
 
 The mission's windows are a flat list under its root window (window manager
