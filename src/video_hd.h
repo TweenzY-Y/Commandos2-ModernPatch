@@ -8,7 +8,7 @@
 
 namespace addr {
     static uintptr_t VideoOpen = 0x81fec0;            // thiscall(player, video, path, surface, rect*, flags)
-    static uintptr_t Site_IntroVideoOpen = 0x7bc60e;  // the three videos before the main menu
+    static uintptr_t Sites_IntroVideoOpen[4] = { 0x7bc60e };  // the three videos before the main menu
     static uintptr_t Site_SceneVideoOpen = 0x87c659;  // the scenes of the missions
     static uintptr_t VideoStep = 0x81fd50;            // thiscall(player)
     static uintptr_t Site_SceneVideoStep = 0x87bb6f;
@@ -136,7 +136,8 @@ static void SceneVideoUpdate()
 
 static void PatchVideos()
 {
-    PatchBranch(addr::Site_IntroVideoOpen, addr::VideoOpen, (void*)&Hook_IntroVideoOpen);
+    for (uintptr_t site : addr::Sites_IntroVideoOpen)
+        if (site) PatchBranch(site, addr::VideoOpen, (void*)&Hook_IntroVideoOpen);
     PatchBranch(addr::Site_SceneVideoOpen, addr::VideoOpen, (void*)&Hook_SceneVideoOpen);
     PatchBranch(addr::Site_SceneVideoStep, addr::VideoStep, (void*)&Hook_SceneVideoStep);
 }

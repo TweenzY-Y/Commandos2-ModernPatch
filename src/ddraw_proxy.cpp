@@ -4710,6 +4710,33 @@ static void UseGogAddresses()
 #include "back_hd.h"
 #include "settings_menu.h"
 
+static void UseGogMenuAddresses()
+{
+    using namespace addr;
+    // screens (menu_hd.h)
+    VT_MainMenu = 0xAE8A08; VT_MainPanel = 0xAE9DD4; VT_OptionsPanel = 0xAE84F0; VT_SoundPanel = 0xAE90E0;
+    VT_GamePanel = 0xAE83C8; VT_ControlsPanel = 0xAE9930; VT_PlayersPanel = 0xAE9D40; VT_Slider = 0xAF9500;
+    VT_List = 0xAF9590; VT_PlayerItem = 0xAE9D1C; VT_MsgBox = 0xAF9658; VT_MissionsPanel = 0xAE9BF4;
+    VT_MissionItem = 0xAE9BD0; VT_KeyItem = 0xAE9BAC; VT_SavesPanel = 0xAE9250; VT_SaveItem = 0xAE922C;
+    VT_SaveGamePanel = 0xAE9198; VT_SaveGameItem = 0xAE9174; VT_InGamePanel = 0xAEA04C; VT_MedalsPanel = 0xAE9A84;
+    VT_Notices = 0xAE8878; VT_NoticeDone = 0xAE9530; VT_NoticeFailed = 0xAE95C8; VT_PhotoScreen = 0xAE8738;
+    VT_NoticePhoto = 0xAE9400; VT_NoticeScore = 0xAE9498; VT_CreditsPanel = 0xAE9E68; VT_ScorePanel = 0xAE9B18;
+    PreviousRank = 0x5094e0; PlayerRank = 0x5094b0; RankName = 0x586950; GameText = 0x414e20; G_Texts = 0xb584c4;
+    LevelNumber = 0x5176f0; LevelName = 0x517680; G_Medals = 0xb0c9c8; G_Players = 0xb58498; CurrentPlayer = 0x5058d0;
+    // videos (video_hd.h); the introduction has one call for each
+    VideoOpen = 0x9133b0; Site_SceneVideoOpen = 0x8f1998; VideoStep = 0x9138e0; Site_SceneVideoStep = 0x8f34cf;
+    {
+        const uintptr_t t[] = { 0x48269a, 0x48271d, 0x4827a0, 0x4828ca };
+        for (int i = 0; i < 4; i++) Sites_IntroVideoOpen[i] = t[i];
+    }
+    // loading screens (loading_hd.h)
+    G_LoadScreen = 0xb584c8; Site_LoadScreenUnlock = 0x4e12ab; Site_MissionLoadUnlock = 0x4e1aad;
+    GalleryLoad = 0x41fcd0; Site_MissionLoadGallery = 0x4e1783; MissionIndex = 0x50bd70; MissionEntry = 0x50bcc0;
+    G_LoadSpark = 0xb10130;
+    // the texts that open a mission (history_hd.h)
+    VT_BriefingPicture = 0xAF9C10;
+}
+
 static void Init()
 {
     g_mainThreadId = GetCurrentThreadId();
@@ -4742,6 +4769,7 @@ static void Init()
     } else if (IsGogBuild()) {
         g_gog = true;
         UseGogAddresses();
+        UseGogMenuAddresses();
         if (g_cfg.debug > 1) g_cfg.debug = 1;
         Log("game version: GOG / original 2001 build (no water rendering optimization)\n");
     } else {
@@ -4769,7 +4797,7 @@ static void Init()
     }
     if (g_cfg.hdMenus) PatchHDMenus();
     if (g_cfg.hdMenus && g_cfg.pauseScale) PatchScaledPauseOnce();
-    if (g_cfg.hdMenus && g_cfg.cnc && !g_gog) {
+    if (g_cfg.hdMenus && g_cfg.cnc) {
         char ini[MAX_PATH];
         sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);
         g_menuHdEnabled = g_cfg.enabled && GetPrivateProfileIntA(MOD_NAME, "HDMenuArt", 1, ini) != 0;

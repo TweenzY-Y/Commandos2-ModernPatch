@@ -1,10 +1,10 @@
-// Redesigned menu screens (Steam). While a screen with an art pack is shown, the
+// Redesigned menu screens. While a screen with an art pack is shown, the
 // display runs at the pack's resolution (in a mission: the picture is fitted to the
 // mission's resolution, see also PauseUpdate) and the finished artwork covers the
 // game's own 640x480 drawing. The game keeps laying out and handling its original
 // controls: the mouse is translated from the new controls to the old ones.
 //
-// Pack: <game>\Commandos2-ModernPatch\hd\{main,options,sound,game,controls,players,missions,load,medals,confirm,notice}\
+// Pack: <game>\Commandos2-ModernPatch\hd\{main,main-multiplayer,options,sound,game,controls,players,missions,load,medals,confirm,notice}\
 //       and, of the menu opened in a mission, {ingame,ingame-options,ingame-game,save}\
 //   normal.bmp, hover.bmp   the whole screen, with no / every control highlighted
 //   thumb.bmp               slider pin: colour | coverage, normal over highlighted
@@ -53,6 +53,7 @@ namespace addr {
     static uintptr_t G_Texts         = 0xBCBB10;
     static uintptr_t LevelNumber     = 0x48A0C0;  // cdecl()
     static uintptr_t LevelName       = 0x48A050;  // cdecl(number)
+    constexpr int J_Multiplayer = 0xfc;     // byte
     constexpr int J_Notices = 0x94, NT_Score = 0x14, NT_Current = 0x1c, NT_Text = 0x28;
     // Of the results: the texts at the right and which page is shown (2 = the medal).
     constexpr int SC_Time = 0xd0, SC_Loaded = 0xd9, SC_Key = 0x108, SC_Page = 0x118;
@@ -148,6 +149,8 @@ static HdMenuArt g_menuArts[] = {
     { "ingame-options", &addr::VT_OptionsPanel, 1 }, { "ingame-game", &addr::VT_GamePanel, 1 },
     { "save", &addr::VT_SaveGamePanel, 1 },
 };
+// The main menu with its Multiplayer button.
+static HdMenuArt g_mainNetArt = { "main-multiplayer" };
 // Drawn over any of them; black pixels are transparent.
 static HdMenuArt g_confirmArt = { "confirm" }, g_noticeArt = { "notice" };
 static HdMenuArt g_doneArt = { "completed" }, g_scoreArt = { "results" }, g_awardArt = { "congratulations" };
@@ -606,6 +609,9 @@ static uintptr_t CurrentNotice(uintptr_t screen, HdMenuArt** art)
 
 static bool IsNotices(uintptr_t screen) { return screen && *(uintptr_t*)screen == addr::VT_Notices; }
 
+// The original 2001 version always has the button; the Steam one, only when started with -multienable.
+static bool HasMultiplayer(uintptr_t juego) { return g_gog || At<uint8_t>(juego, addr::J_Multiplayer) != 0; }
+
 // The panel of the main menu, or of the menu of a mission, and its art (null when the
 // screen, or a message box over it, has not been redesigned). `screen`: that menu, or null.
 static uintptr_t CurrentMenuPanel(uintptr_t* screen, HdMenuArt** art)
@@ -629,6 +635,7 @@ static uintptr_t CurrentMenuPanel(uintptr_t* screen, HdMenuArt** art)
     if (owner != (int)mission || (main && At<uint8_t>(panel, addr::MP_OtherLayout))) return 0;
     for (HdMenuArt& a : g_menuArts)
         if (*(uintptr_t*)panel == *a.panelVt && (a.owner < 0 || a.owner == owner)) *art = &a;
+    if (main && HasMultiplayer(j)) *art = &g_mainNetArt;
     if (*(uintptr_t*)panel == addr::VT_ScorePanel) *art = ScoreArt();
     if (*(uintptr_t*)panel == addr::VT_CreditsPanel) {
         const unsigned page = At<unsigned>(panel, addr::CR_Page);

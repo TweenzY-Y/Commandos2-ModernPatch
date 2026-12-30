@@ -8,10 +8,10 @@
 #pragma once
 
 namespace addr {
-    static uintptr_t PieceFound = 0x48B8F0;             // thiscall(collection, id)
     constexpr int MS_Album = 0x644, PL_Collection = 0x70;
     constexpr int AL_Window = 0x7c, AL_Page = 0, AL_Pages = 0x24, AL_PageList = 0x28, AL_File = 0x30;     // the first page is 1
     constexpr int PC_Size = 0x24, PC_Id = 0, PC_Name = 0x10;    // of a piece
+    constexpr int CL_Ready = 1, CL_Count = 4, CL_Found = 0x10;  // of the player's collection: a byte per piece
 }
 
 struct HdPiece { int x, y, w, h, row; };
@@ -82,6 +82,12 @@ static uintptr_t PhotoWindow()
     return PhotoReady(album) ? At<uintptr_t>(album, addr::AL_Window) : 0;
 }
 
+static bool PieceFound(uintptr_t collection, int id)
+{
+    return At<uint8_t>(collection, addr::CL_Ready) && id >= 0 && id < At<int>(collection, addr::CL_Count) &&
+           At<uint8_t>(At<uintptr_t>(collection, addr::CL_Found), id) != 0;
+}
+
 static void DrawPiece(const HdPhoto& photo, const HdPiece& piece, uint16_t* px, int pitch)
 {
     DrawSprite(g_photoArt, px, pitch, &photo.sheet[(size_t)(photo.sheetH - 1 - piece.row) * photo.sheetPitch], photo.sheetPitch,
@@ -93,10 +99,10 @@ static void DrawPhoto(uint16_t* px, int pitch)
     const uintptr_t album = Album();
     if (!PhotoReady(album)) return;
     const uintptr_t page = At<uintptr_t>(album, addr::AL_PageList), pieces = At<uintptr_t>(page, 4);
-    void* const collection = At<void*>(At<uintptr_t>(*(uintptr_t*)addr::G_SceneOwner, 4), addr::PL_Collection);
+    const uintptr_t collection = At<uintptr_t>(At<uintptr_t>(*(uintptr_t*)addr::G_SceneOwner, 4), addr::PL_Collection);
     for (int i = 0; i < At<int>(page, 0); i++) {
         const uintptr_t piece = pieces + i * addr::PC_Size;
-        if (!((bool(__thiscall*)(void*, int))addr::PieceFound)(collection, At<int>(piece, addr::PC_Id))) continue;
+        if (!PieceFound(collection, At<int>(piece, addr::PC_Id))) continue;
         const auto found = g_photo.pieces.find(&At<char>(piece, addr::PC_Name));
         if (found != g_photo.pieces.end()) DrawPiece(g_photo, found->second, px, pitch);
     }

@@ -251,7 +251,7 @@ immediately on mouse moves (`0x81ea20` → `0x81e830`).
 
 ## HD menus
 
-Steam version, with cnc-ddraw. The Modding Toolkit makes the pictures from the player's own game, in
+With cnc-ddraw. The Modding Toolkit makes the pictures from the player's own game, in
 `Commandos2-ModernPatch\hd`. A screen without its folder there is drawn by the game as before, and
 `HDMenuArt=0` (not in the ini by default) turns all of them off, like starting the game with `Enabled=0`.
 

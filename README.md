@@ -43,7 +43,7 @@ It also fixes several bugs of the original game at modern resolutions.
 - Larger interface in missions: the command panel, inventory (including dragged items)
   and the mission notebook are enlarged to match the resolution (`UIScale`), with
   mouse input mapped accordingly.
-- HD menus (Steam version): redesigned menu, loading and result screens and HD videos, once made
+- HD menus: redesigned menu, loading and result screens and HD videos, once made
   with the [Modding Toolkit](https://github.com/brunoborta/Commandos2-ModdingToolkit)
   (Generate all menus, and Video Remaster for the videos). `HDMenuArt=0` turns them off.
 - No black screens when the game switches resolution — borderless full screen through
