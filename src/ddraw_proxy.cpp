@@ -3048,8 +3048,9 @@ typedef void (__fastcall* PFN_PickAt)(void* camera, void* edx, void* pick, int x
 typedef void* (__fastcall* PFN_Get)(void* self, void* edx);
 typedef void (__fastcall* PFN_ShowView)(void* mission, void* edx, void* enemy);
 typedef void (__fastcall* PFN_PutEye)(void* mission, void* edx, void* position, int area);
-static const uintptr_t kIsOwn = 0x88e3a0, kPickMouse = 0x88ddb0, kPickAt = 0x4847a0, kCamera = 0x438d00, kViewOf = 0x4ee1e0, kDriver = 0x58cc00;
-static const uintptr_t kShowView = 0x451540, kHideView = 0x4515a0, kPutEye = 0x4514e0, kRemoveEye = 0x4515b0;
+static uintptr_t kSiteIsOwn = 0x897994, kIsOwn = 0x88e3a0, kPickMouse = 0x88ddb0, kPickAt = 0x4847a0, kCamera = 0x438d00, kViewOf = 0x4ee1e0, kDriver = 0x58cc00;
+static uintptr_t kEnemyViewMission = 0xbcee6c, kEnemyViewRoot = 0xbd57ec;
+static uintptr_t kShowView = 0x451540, kHideView = 0x4515a0, kPutEye = 0x4514e0, kRemoveEye = 0x4515b0;
 
 static enum { ClickIdle, ClickPressed, ClickPressFree, ClickReleased } g_enemyViewClick;
 static POINT g_enemyViewPress;
@@ -3069,8 +3070,8 @@ static void EnemyViewMouse(UINT msg, WPARAM wp, LPARAM lp)
 
 static void EnemyViewClick(void* ui)
 {
-    void* mission = *(void**)0xbcee6c;
-    void* views = At<void*>(*(uintptr_t*)0xbd57ec, 0x1c);
+    void* mission = *(void**)kEnemyViewMission;
+    void* views = At<void*>(*(uintptr_t*)kEnemyViewRoot, 0x1c);
     void* camera = views ? ((PFN_Get)kCamera)(views, nullptr) : nullptr;
     uint8_t pick[64] = {};
     if (!mission || !camera || ((PFN_PickMouse)kPickMouse)(ui, nullptr, pick)) return;
@@ -3116,7 +3117,7 @@ static bool __fastcall Hook_RightClick(void* ui, void* edx, void* thing)
 
 static void PatchEnemyView()
 {
-    Log("right click enemy view: %s\n", PatchBranch(0x897994, kIsOwn, (void*)&Hook_RightClick) ? "ok" : "failed");
+    Log("right click enemy view: %s\n", PatchBranch(kSiteIsOwn, kIsOwn, (void*)&Hook_RightClick) ? "ok" : "failed");
 }
 
 // ---------------------------------------------------------------------------
@@ -4610,6 +4611,10 @@ static void UseGogAddresses()
     // cheats, inventory quick clicks
     Site_CheatInput = 0x51cb10; CheatInput = 0x60ec10; Site_CheatMatch = 0x60ec66; CheatMatch = 0x718fc0;
     InvGridEventCases = 0x5d5540;
+    // right click enemy view
+    kSiteIsOwn = 0x49c0ea; kIsOwn = 0x49f330; kPickMouse = 0x49c380; kPickAt = 0x520800; kCamera = 0x5170b0;
+    kViewOf = 0x592210; kDriver = 0x5aadc0; kEnemyViewMission = 0xb64a28; kEnemyViewRoot = 0xb5a650;
+    kShowView = 0x580260; kHideView = 0x5802c0; kPutEye = 0x580200; kRemoveEye = 0x5802d0;
     GameAlloc = 0x4113f0;
     Sites_PolygonRowAlloc[0] = 0x946a67; Sites_PolygonRowAlloc[1] = 0x946a71; Sites_PolygonRowAlloc[2] = 0x946a7b;
     Site_IncorrectKey = 0x48e1a2; OpenMessage = 0x8d93b0; ListItemAt = 0x8e0e50;
@@ -4707,7 +4712,7 @@ static void Init()
     PatchCursorBeyondDesktop();
     PatchCheats();
     PatchInventoryDoubleClick();   // game bug fix
-    if (!g_gog) PatchEnemyView();
+    PatchEnemyView();
     PatchPolygonRowOverread();     // game bug fix
     PatchIncorrectKey();           // game bug fix
     PatchEffectRowOverread();      // game bug fix

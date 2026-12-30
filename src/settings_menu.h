@@ -86,7 +86,7 @@ static void MenuInit()
             "move to other keys, shown on their buttons. Your own keys are kept.", 0, false,
             { { "0", "Original" }, { "1", "WASD" }, { "2", "ESDF" } });
     MenuAdd("Cheats", "Cheat keys", "Cheat keys work without typing the password.", 0, false, ONOFF);
-    if (!g_gog) MenuAdd("RightClickEnemyView", "Right click: enemy view", "Right click an enemy to see their field of view, or the "
+    MenuAdd("RightClickEnemyView", "Right click: enemy view", "Right click an enemy to see their field of view, or the "
             "ground to see who watches that spot (like Tab and a click).", 0, false, ONOFF);
     // ---- advanced
     MenuAdd("Menus", "Smooth cursor in menus", "Extra frames in the game's menus and the pause menu.",

@@ -335,11 +335,11 @@ the call stack.
 
 ## Enemy view with the right mouse button (`RightClickEnemyView`)
 
-Steam version. The mission's mouse handler asks at `0x897994` whether the thing under the
-mouse belongs to the player (`0x88e3a0`), both when the right button is pressed and when
-it is released, and not when there is a cursor to cancel. The patch hooks that call and
-acts on the release if the press reached it too and the mouse did not move (a drag draws
-the selection box).
+The addresses are those of the Steam version; `UseGogAddresses` has the GOG ones. The
+mission's mouse handler asks at `0x897994` whether the thing under the mouse belongs to the
+player (`0x88e3a0`), both when the right button is pressed and when it is released, and not
+when there is a cursor to cancel. The patch hooks that call and acts on the release if the
+press reached it too and the mouse did not move (a drag draws the selection box).
 
 What the mouse can point at depends on the cursor (`+0x30` of the mission interface
 `[[0xBD57EC]+0x18]`: 0 normal, 3 eye), and the normal one passes through enemies. The
