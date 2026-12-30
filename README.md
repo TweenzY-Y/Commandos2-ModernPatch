@@ -43,6 +43,9 @@ It also fixes several bugs of the original game at modern resolutions.
 - Larger interface in missions: the command panel, inventory (including dragged items)
   and the mission notebook are enlarged to match the resolution (`UIScale`), with
   mouse input mapped accordingly.
+- HD interface in missions: sharp panels, buttons, items, backpack, notebook and texts, once made
+  with the [Modding Toolkit](https://github.com/brunoborta/Commandos2-ModdingToolkit)
+  (Generate interface).
 - No black screens when the game switches resolution — borderless full screen through
   the bundled [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw). Loading screens fill
   the screen.

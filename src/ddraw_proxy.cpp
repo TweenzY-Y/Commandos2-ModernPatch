@@ -3140,6 +3140,7 @@ static void PatchEffectRowOverread()
 namespace addr {
     static uintptr_t VT_RootWindow = 0xAF2E94;   // V_CVentana
 }
+#include "hud_hd.h"
 static PFN_Void1 g_rootWindowDraw = nullptr;
 
 struct UiArea {
@@ -3515,6 +3516,7 @@ static void UiComposite(void* canvas)
             }
             memcpy(row, &a.world[(size_t)y * a.w], (size_t)a.w * 2);
         }
+        const HudLayer hud = HudTake(a.x, a.y, a.w, a.h, layer, mask, a.world.data(), a.w);
         a.dw = (int)(a.w * s + 0.5f); a.dh = (int)(a.h * s + 0.5f);
         a.dx = a.right ? W - (int)((W - a.x) * s + 0.5f) : (int)(a.x * s + 0.5f);
         a.dy = a.bottom ? H - (int)((H - a.y) * s + 0.5f) : (int)(a.y * s + 0.5f);
@@ -3522,6 +3524,7 @@ static void UiComposite(void* canvas)
         UiEnlargedCache& cache = g_uiEnlarged[k];
         if (UiCacheMatches(cache, a, s, W, H, layer, mask)) {
             UiCacheReplay(cache, base, pitch);
+            HudPaint(hud, base, pitch, W, H, a.x, a.y, a.w, a.h, a.dx, a.dy, s);
             continue;
         }
         UiCacheKey(cache, a, s, W, H, layer, mask);
@@ -3529,6 +3532,7 @@ static void UiComposite(void* canvas)
         UiScaleBlit(base, pitch, W, H, layer.data(), mask.data(), a.w, a.h, a.dx, a.dy, a.dw, a.dh, s);
         UiDrawnSpans(cache.spans, mask.data(), a.w, a.h, a.dx, a.dy, a.dw, a.dh, W, H, s);
         UiCacheCapture(cache, base, pitch);
+        HudPaint(hud, base, pitch, W, H, a.x, a.y, a.w, a.h, a.dx, a.dy, s);
     }
     g_uiLastCount = 0;
     g_uiLastTime = GetTickCount();
@@ -3550,7 +3554,9 @@ static void __fastcall Hook_RootWindowDraw(void* self, void* edx, void* canvas)
     UiCollectAreas((uintptr_t)self, At<int>(surf, 0x10), At<int>(surf, 0x14));
     g_uiSaved = false;
     g_uiDepth++;
+    HudWatch(surf);
     g_rootWindowDraw(self, edx, canvas);
+    HudWatchEnd();
     g_uiDepth--;
     UiComposite(canvas);
 }
@@ -3573,12 +3579,17 @@ namespace addr {
 struct UiPatch {
     int x, y, w, h;           // drawn here (game coordinates)
     float cx, cy, ox, oy;     // screen = o + (p - c) * s
-    std::vector<uint16_t> under, layer;
+    std::vector<uint16_t> under, layer, white;   // before; what was drawn over black and over white
     std::vector<uint8_t> mask, fac;
 };
+static void UiPatchPlace(const UiPatch& p, float sc, int& dx, int& dy)
+{
+    dx = (int)floorf(p.ox + (p.x - p.cx) * sc + 0.5f); dy = (int)floorf(p.oy + (p.y - p.cy) * sc + 0.5f);
+}
 static void UiPatchBlit(const UiPatch& p, uint8_t* base, int pitch, int W, int H, float sc)
 {
-    const int dx = (int)floorf(p.ox + (p.x - p.cx) * sc + 0.5f), dy = (int)floorf(p.oy + (p.y - p.cy) * sc + 0.5f);
+    int dx, dy;
+    UiPatchPlace(p, sc, dx, dy);
     UiScaleBlit(base, pitch, W, H, p.layer.data(), p.mask.data(), p.w, p.h, dx, dy,
                 (int)(p.w * sc + 0.5f), (int)(p.h * sc + 0.5f), sc, p.fac.data());
 }
@@ -3590,11 +3601,11 @@ static bool g_invArmed = false;
 static void UiFillPatches(uint8_t* base, int pitch, int n, uint16_t colour);
 static void __fastcall Hook_InvMissionDraw(void* self, void* edx, void* canvas)
 {
-    if (g_invSecondPass) return;
+    uintptr_t surf = canvas ? *(uintptr_t*)canvas : 0;
+    if (g_invSecondPass) { HudWatch(surf); return; }
     ((PFN_Void1)addr::MissionDraw)(self, edx, canvas);
     if (!g_invArmed) return;
     g_invArmed = false;
-    uintptr_t surf = canvas ? *(uintptr_t*)canvas : 0;
     uint8_t* base = surf ? At<uint8_t*>(surf, 4) : nullptr;
     if (!base || g_uiLastCount == 0) return;
     const int pitch = At<int>(surf, 8), W = At<int>(surf, 0x10), H = At<int>(surf, 0x14);
@@ -3630,6 +3641,7 @@ static void __fastcall Hook_InvMissionDraw(void* self, void* edx, void* canvas)
     }
     g_invN = n;
     UiFillPatches(base, pitch, n, 0);
+    HudWatch(surf);
 }
 
 static void UiFillPatches(uint8_t* base, int pitch, int n, uint16_t colour)
@@ -3645,13 +3657,13 @@ static void UiFillPatches(uint8_t* base, int pitch, int n, uint16_t colour)
 
 // Bounds of what the manager drew into a patch: pixels that are not black after
 // the draw over black (kept in layer) or not white after the draw over white.
-static bool UiPatchDrawnBounds(const UiPatch& p, const uint8_t* base, int pitch, UiBounds& b)
+static bool UiPatchDrawnBounds(const UiPatch& p, UiBounds& b)
 {
     constexpr uint16_t Black = 0x0000, White = 0xFFFF;
     b = { p.w, p.h, 0, 0 };
     for (int y = 0; y < p.h; y++) {
         const uint16_t* overBlack = &p.layer[(size_t)y * p.w];
-        const uint16_t* overWhite = (const uint16_t*)(base + (size_t)(p.y + y) * pitch) + p.x;
+        const uint16_t* overWhite = &p.white[(size_t)y * p.w];
         auto drawnAt = [&](int x) { return overBlack[x] != Black || overWhite[x] != White; };
         int first = 0;
         while (first < p.w && !drawnAt(first)) first++;
@@ -3662,6 +3674,23 @@ static bool UiPatchDrawnBounds(const UiPatch& p, const uint8_t* base, int pitch,
         b.y0 = (std::min)(b.y0, y); b.y1 = y + 1;
     }
     return b.x1 > b.x0;
+}
+
+static void UiPatchCopy(const UiPatch& p, const uint8_t* base, int pitch, std::vector<uint16_t>& out)
+{
+    out.resize(p.under.size());
+    for (int y = 0; y < p.h; y++)
+        memcpy(&out[(size_t)y * p.w], base + (size_t)(p.y + y) * pitch + p.x * 2, (size_t)p.w * 2);
+}
+
+// Takes the game's pictures that have an HD one out of what was drawn over one colour
+static HudLayer UiPatchTake(const UiPatch& p, uint16_t behind, std::vector<uint16_t>& layer)
+{
+    static std::vector<uint16_t> world;
+    static std::vector<uint8_t> mask;
+    world.assign(layer.size(), behind);
+    mask.assign(layer.size(), 0);
+    return HudTake(p.x, p.y, p.w, p.h, layer, mask, world.data(), p.w);
 }
 
 // The item, its shadow and the shine are partly translucent. They are drawn
@@ -3680,32 +3709,33 @@ static void __fastcall Hook_InvMgrDraw(void* self, void* edx, void* canvas)
     g_invArmed = true;
     ((PFN_Void1)addr::InvMgrDraw)(self, edx, canvas);   // mission, then the item over black
     g_invArmed = false;
+    HudWatchEnd();
     const int n = g_invN, areas = g_invAreas;
     g_invN = 0;
     uint8_t* base = At<uint8_t*>(surf, 4);
     if (n == 0 || !base) return;
     const int pitch = At<int>(surf, 8), W = At<int>(surf, 0x10), H = At<int>(surf, 0x14);
-    for (int k = 0; k < n; k++) {
-        UiPatch& p = g_invPatches[k];
-        p.layer.resize(p.under.size());
-        for (int y = 0; y < p.h; y++)
-            memcpy(&p.layer[(size_t)y * p.w], base + (size_t)(p.y + y) * pitch + p.x * 2, (size_t)p.w * 2);
-    }
+    const int* b = g_invBox;
+    const bool box = n > areas;
+    for (int k = 0; k < n; k++) UiPatchCopy(g_invPatches[k], base, pitch, g_invPatches[k].layer);
+    if (box) UiPatchTake(g_invPatches[areas], 0, g_invPatches[areas].layer);
     UiFillPatches(base, pitch, n, 0xFFFF);
     g_invSecondPass = true;
     ((PFN_Void1)addr::InvMgrDraw)(self, edx, canvas);   // the item over white
     g_invSecondPass = false;
-    const int* b = g_invBox;
-    const bool box = n > areas;
+    HudWatchEnd();
+    for (int k = 0; k < n; k++) UiPatchCopy(g_invPatches[k], base, pitch, g_invPatches[k].white);
+    HudLayer hud;
+    if (box) hud = UiPatchTake(g_invPatches[areas], 0xFFFF, g_invPatches[areas].white);
     bool any[5] = {};
     for (int k = 0; k < n; k++) {
         UiPatch& p = g_invPatches[k];
         p.mask.assign(p.under.size(), 0);
         p.fac.assign(p.under.size(), 0);
         UiBounds drawn;
-        if (!UiPatchDrawnBounds(p, base, pitch, drawn)) continue;
+        if (!UiPatchDrawnBounds(p, drawn)) continue;
         for (int y = drawn.y0; y < drawn.y1; y++) {
-            const uint16_t* row = (const uint16_t*)(base + (size_t)(p.y + y) * pitch) + p.x;
+            const uint16_t* row = &p.white[(size_t)y * p.w];
             for (int x = drawn.x0; x < drawn.x1; x++) {
                 size_t i = (size_t)y * p.w + x;
                 const uint16_t cb = p.layer[i], cw = row[x];
@@ -3738,6 +3768,12 @@ static void __fastcall Hook_InvMgrDraw(void* self, void* edx, void* canvas)
     }
     for (int k = 0; k < n; k++)     // and draw it enlarged
         if (any[k]) UiPatchBlit(g_invPatches[k], base, pitch, W, H, g_uiScaleNow);
+    if (box) {
+        const UiPatch& p = g_invPatches[areas];
+        int dx, dy;
+        UiPatchPlace(p, g_uiScaleNow, dx, dy);
+        HudPaint(hud, base, pitch, W, H, p.x, p.y, p.w, p.h, dx, dy, g_uiScaleNow);
+    }
 }
 
 // Mission notebook (CMAManual, draw 0x7a82b0: the mission, then the notebook by
@@ -3763,7 +3799,9 @@ static void __fastcall Hook_ManualDraw(void* self, void* edx, void* canvas)
     static std::vector<uint8_t> mask;
     under.resize((size_t)W * H);
     for (int y = 0; y < H; y++) memcpy(&under[(size_t)y * W], base + (size_t)y * pitch, (size_t)W * 2);
+    HudWatch(surf);
     ((PFN_Void1)addr::ManualDraw)(self, edx, canvas);
+    HudWatchEnd();
     if (s <= 1.0f) return;
     // changed pixels: bounding box per screen quarter
     int x0[4], y0[4], x1[4], y1[4];
@@ -3796,6 +3834,7 @@ static void __fastcall Hook_ManualDraw(void* self, void* edx, void* canvas)
     // take every quarter's layer first (the enlarged ones overlap other quarters)
     static std::vector<uint16_t> layers[4];
     static std::vector<uint8_t> masks[4];
+    HudLayer hud[4];
     for (int k = 0; k < g_ovCount; k++) {
         const UiArea& a = g_ovAreas[k];
         layers[k].resize((size_t)a.w * a.h);
@@ -3808,6 +3847,7 @@ static void __fastcall Hook_ManualDraw(void* self, void* edx, void* canvas)
                 masks[k][(size_t)y * a.w + x] = row[x] != u[x];
             }
         }
+        hud[k] = HudTake(a.x, a.y, a.w, a.h, layers[k], masks[k], &under[(size_t)a.y * W + a.x], W);
     }
     for (int k = 0; k < g_ovCount; k++) {
         const UiArea& a = g_ovAreas[k];
@@ -3818,6 +3858,7 @@ static void __fastcall Hook_ManualDraw(void* self, void* edx, void* canvas)
         const UiArea& a = g_ovAreas[k];
         UiFillHoles(masks[k].data(), a.w, a.h);
         UiScaleBlit(base, pitch, W, H, layers[k].data(), masks[k].data(), a.w, a.h, a.dx, a.dy, a.dw, a.dh, s);
+        HudPaint(hud[k], base, pitch, W, H, a.x, a.y, a.w, a.h, a.dx, a.dy, s);
     }
 }
 
@@ -3848,6 +3889,7 @@ static void PatchUiScale()
     ok &= PatchBranch(addr::Site_InvMissionDraw, addr::MissionDraw, (void*)&Hook_InvMissionDraw);
     ok &= PatchBranch(addr::Site_ManualDraw, addr::ManualDraw, (void*)&Hook_ManualDraw);
     ok &= InstallCursorHooks();
+    PatchHud();
     Log("interface scaling hooks: %s (UIScale=%.2f)\n", ok ? "ok" : "FAILED", g_cfg.uiScale);
 }
 
@@ -4332,6 +4374,8 @@ static void UseGogAddresses()
     InvMgrDraw = 0x49a180; Site_InvMgrDrawCall = 0x45bd08; Site_InvMgrDrawJmp = 0x4619eb;
     MissionDraw = 0x51c810; Site_InvMissionDraw = 0x4c53f2;
     Site_ManualDraw = 0x461828; ManualDraw = 0x52ab20;
+    PictureBlit = 0x4325c0; PictureColours = 0; FillColours = 0x424bd0;
+    VT_FontMono = 0xAE8000; FontRow = 0x431c60;
     // cheats, inventory quick clicks
     Site_CheatInput = 0x51cb10; CheatInput = 0x60ec10; Site_CheatMatch = 0x60ec66; CheatMatch = 0x718fc0;
     InvGridEventCases = 0x5d5540;

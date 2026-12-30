@@ -17,6 +17,16 @@ if not defined VSDIR (
 call "%VSDIR%\VC\Auxiliary\Build\vcvars32.bat" >nul || exit /b 1
 
 if not exist build mkdir build
+if /i "%~1"=="test" goto test
 cl /nologo /O2 /MT /EHsc /W3 /LD src\ddraw_proxy.cpp /Fobuild\ /Febuild\ddraw.dll ^
    /link /DEF:src\ddraw.def /DLL user32.lib kernel32.lib gdi32.lib winmm.lib || exit /b 1
 echo BUILD OK
+exit /b 0
+
+:test
+for %%t in (hud_hd) do (
+    cl /nologo /O2 /MT /EHsc /W3 tests\%%t.cpp /Fobuild\ /Febuild\%%t.exe ^
+       /link user32.lib kernel32.lib gdi32.lib winmm.lib || exit /b 1
+    build\%%t.exe || exit /b 1
+)
+exit /b 0

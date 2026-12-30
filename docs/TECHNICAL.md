@@ -291,6 +291,36 @@ Mission notebook / object info (`CMAManual`, vtable `0xB16F14`, state 15; draw
 mission is enlarged per screen quarter, anchored to the corner, with the mouse mapped
 back while it is shown.
 
+### HD interface
+
+`src/hud_hd.h` replaces the pictures of the enlarged interface with those that the Modding Toolkit
+(`tools/hd-hud`) makes 3x larger, `hd\hud.bin`: `C2HH`, version, count and scale; for each picture
+its size and anchor in the game and the offsets of its pixels, the game's and the HD ones
+(premultiplied `0xAARRGGBB`). The game still draws its own interface; the start of its blitter
+`0x7d3fe0` (GOG `0x4325c0`; thiscall: canvas, x, y, picture, brightness, colours, mode, ?, mask,
+shift, scale of the mask) is moved to a stub to note what is drawn and where. A canvas is a surface
+and the part of it to draw on. A picture has its size at `+4`, its anchor at `+0x10` and its colours
+at `+0x18`; entry 5 of its vtable returns the function that paints a row. A picture is known by
+painting it alone over black and over white and comparing it with the file: also half transparent
+pixels (`((a & 0xF7DE) + (b & 0xF7DE)) >> 1`) and other brightnesses are recognised. The table of
+colours comes from `0x6c3fe0`, inlined in the GOG blitter.
+
+After the root window has drawn, the pixels that are still those of a noted picture are taken out of
+the interface layer, which is enlarged as before, and the HD pictures are painted there. What the
+game drew over a picture (3D portraits) differs, and stays. The item being dragged is taken out of
+both draws, over black and over white, in the same way. Left as they were: portraits (3D) and the
+photos of the notebook.
+
+`src/hud_text.h` does the same with the letters of four fonts of `DATA\FONTS`, `hd\text.bin`:
+`C2HT`, version, fonts, scale and margin; count and hash of each font; size and offset of each
+letter, as 8-bit coverage, 6x larger. `CFontMono` (vtable `0xb1985c`, GOG `0xae8000`) paints a row of
+a letter with entry 3 (thiscall: char, row, destination, count, skipped, colour, mode). Its letters
+are at `+0x28` (index of each code), `+0x1c` (width, height, base, space), `+0x12c` (where the pixels
+of each start) and `+0x128` (0 clear, 1 half, 2 solid). The game does not paint these fonts while the
+interface is watched. A font with other pixels, such as that of a translation, is left to the game.
+
+Without the files, or with `UIScale=1`, the original is drawn.
+
 ### Loading screens
 
 The mission loading screen (object `[0xBCBB14]`, begin `0x4079d0` called at `0x44c901`;
