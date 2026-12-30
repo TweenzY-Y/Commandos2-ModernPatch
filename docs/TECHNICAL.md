@@ -361,9 +361,11 @@ event.
 
 ## Letter keys for the camera, key presets
 
-Steam version. The key mapping `MAPEADOINPUT.MSB` is read from the player's OUTPUT folder,
-or from `DATA\INTERFAZ` when there is none; lines are `( ACTION ( KEY KEY ) )` and an action
-can have several. The mapping object holds the keys from `+4` (0x68 bytes each) and for
+The addresses are those of the Steam version; `UseGogAddresses` has the GOG ones. The key
+mapping `MAPEADOINPUT.MSB` is read from the player's OUTPUT folder, or from `DATA\INTERFAZ`
+when there is none; lines are `( ACTION ( KEY KEY ) )` and an action can have several. The
+file in `DATA` is binary in the GOG version (`BSMB`, see `BinaryKeyMap`); the game reads
+both forms. The mapping object holds the keys from `+4` (0x68 bytes each) and for
 every action a count and a list of combinations at `+0x3898`/`+0x389C` (12 bytes per
 action). `0x793760` (`[0xBCBAD4]`) loads the file again.
 
@@ -465,7 +467,8 @@ list of 20 actions that use it (key record of 0x68 bytes: count at `+0x14`, list
 `+0x18`), and `0x7a5f10` appends without checking the limit. ALT is already in 19 of the
 default mapping's entries, so two more ALT combinations overwrite the next key and crash
 the game. The list is only searched for actions whose last key was pressed, so the patch
-lists a combination under its last key only. Steam version.
+lists a combination under its last key only. GOG: loaded by `0x466640`, appended at
+`0x4668e4`.
 
 ### Game bug: quick clicks ignored in the inventory
 

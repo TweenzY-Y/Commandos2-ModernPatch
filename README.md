@@ -53,7 +53,7 @@ It also fixes several bugs of the original game at modern resolutions.
 - Holes and smeared areas in the map when zoomed out at high resolutions.
 - Rare crashes during missions, for example when an alarm goes off (the game read past
   the end of its own buffers).
-- Crash with a key mapping that has many ALT combinations (Steam version).
+- Crash with a key mapping that has many ALT combinations.
 - Quick repeated clicks in the inventory were ignored (picking up and dropping an item).
 - After an incorrect key in KEYED MISSION no mission could be started, even with the field
   emptied. The incorrect key is now cleared.
@@ -149,7 +149,7 @@ during a mission (single player), or set `Cheats=1` to skip the password. Cheat 
 
 ## WASD and ESDF keys
 
-Steam version. Choose the keys in the settings menu (**Ctrl+Shift+F10**, *Keys*); they work at once.
+Choose the keys in the settings menu (**Ctrl+Shift+F10**, *Keys*); they work at once.
 
 | | WASD | ESDF |
 |---|---|---|
