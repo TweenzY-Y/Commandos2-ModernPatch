@@ -4612,6 +4612,7 @@ static void UseGogAddresses()
     InvGridEventCases = 0x5d5540;
     GameAlloc = 0x4113f0;
     Sites_PolygonRowAlloc[0] = 0x946a67; Sites_PolygonRowAlloc[1] = 0x946a71; Sites_PolygonRowAlloc[2] = 0x946a7b;
+    Site_IncorrectKey = 0x48e1a2; OpenMessage = 0x8d93b0; ListItemAt = 0x8e0e50;
     Site_EffectRowFetch = 0x90c537; EffectRowFetch_Resume = 0x90c541;
     RastEdgeUV = 0; WaterSpanRow = 0;
     Site_MapDraw = 0x90fd50; MapDraw = 0x90e030;   // inner map draw (the wrapper is inlined)
@@ -4708,7 +4709,7 @@ static void Init()
     PatchInventoryDoubleClick();   // game bug fix
     if (!g_gog) PatchEnemyView();
     PatchPolygonRowOverread();     // game bug fix
-    if (!g_gog) PatchIncorrectKey();   // game bug fix
+    PatchIncorrectKey();           // game bug fix
     PatchEffectRowOverread();      // game bug fix
     if (!g_gog) PatchKeyListOverflow();   // game bug fix
     if (!g_gog) PatchLetterScroll();
