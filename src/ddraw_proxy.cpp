@@ -3067,6 +3067,45 @@ static void PatchPolygonRowOverread()
 }
 
 // ---------------------------------------------------------------------------
+// Game bug: after an incorrect key on the Missions screen no mission can be started.
+// The game remembers the last key entered in KEYED MISSION and tries it on every start
+// (0x7c36a0), but an emptied field does not replace it (0x885d40). An incorrect key is
+// now cleared, both the one remembered and the text in the field. That happens once the
+// message is answered: the game then repeats the click on Start Game, which gets here
+// again, and without a key would start the selected mission.
+// ---------------------------------------------------------------------------
+namespace addr {
+    static uintptr_t Site_IncorrectKey = 0x7c37e6;   // opens the "INCORRECT KEY" message
+    static uintptr_t OpenMessage       = 0x8701c0;   // thiscall(panel, kind, text id, window, 1, 0)
+    static uintptr_t ListItemAt        = 0x8868d0;   // thiscall(list, index)
+    // Of the panel: the list with the key as its only item. Of the item: the text editor
+    // (null while not editing) and the key. Of the editor: its text and the cursor.
+    constexpr int PanelAnswer = 0x8c;                // of the message, 0 until there is one
+    constexpr int MissionsKeyList = 0xd4, KeyItemEditor = 8, KeyItemKey = 0xc, EditorText = 4, EditorCursor = 0x18;
+}
+
+static int __fastcall Hook_IncorrectKey(uint8_t* panel, void*, int kind, int text, void* window, int a4, int a5)
+{
+    const bool answered = *(int*)(panel + addr::PanelAnswer) != 0;
+    void* list = answered ? *(void**)(panel + addr::MissionsKeyList) : nullptr;
+    uint8_t* item = list ? ((uint8_t*(__thiscall*)(void*, int))addr::ListItemAt)(list, 0) : nullptr;
+    if (item) {
+        if (char* key = *(char**)(item + addr::KeyItemKey)) *key = 0;
+        if (uint8_t* editor = *(uint8_t**)(item + addr::KeyItemEditor)) {
+            if (char* typed = *(char**)(editor + addr::EditorText)) *typed = 0;
+            *(int*)(editor + addr::EditorCursor) = 0;
+        }
+    }
+    return ((int(__thiscall*)(void*, int, int, void*, int, int))addr::OpenMessage)(panel, kind, text, window, a4, a5);
+}
+
+static void PatchIncorrectKey()
+{
+    bool ok = PatchBranch(addr::Site_IncorrectKey, addr::OpenMessage, (void*)&Hook_IncorrectKey);
+    Log("incorrect mission key fix: %s\n", ok ? "ok" : "FAILED");
+}
+
+// ---------------------------------------------------------------------------
 // Game bug: crash during an alarm (many noise rings). The routine that turns an
 // effect image into a sprite (Steam around 0x80a790, GOG 0x90c3d0) reads, for
 // every non-empty pixel, the pixel above it at row pointer - row size. For row 0
@@ -4360,6 +4399,7 @@ static void UseGogAddresses()
     Site_EnumDevicesType = 0x4107fc;
     GameAlloc = 0x4113f0;
     Sites_PolygonRowAlloc[0] = 0x946a67; Sites_PolygonRowAlloc[1] = 0x946a71; Sites_PolygonRowAlloc[2] = 0x946a7b;
+    Site_IncorrectKey = 0x48e1a2; OpenMessage = 0x8d93b0; ListItemAt = 0x8e0e50;
     Site_EffectRowFetch = 0x90c537; EffectRowFetch_Resume = 0x90c541;
     RastEdgeUV = 0; WaterSpanRow = 0;
     Site_MapDraw = 0x90fd50; MapDraw = 0x90e030;   // inner map draw (the wrapper is inlined)
@@ -4448,6 +4488,7 @@ static void Init()
     PatchInventoryDoubleClick();   // game bug fix
     PatchJoystickOnlyEnum();       // game bug fix
     PatchPolygonRowOverread();     // game bug fix
+    PatchIncorrectKey();           // game bug fix
     PatchEffectRowOverread();      // game bug fix
     if (!g_gog) {
         char ini[MAX_PATH];
