@@ -4098,9 +4098,10 @@ namespace addr {
     static uintptr_t LoadScreenBeginGeneric = 0x4075c0;
     static uintptr_t Sites_LoadScreenBeginGeneric[2] = { 0x44d4c5, 0x44e076 };
     static uintptr_t LoadScreenDraw = 0x406af0, Site_LoadScreenDraw = 0x40799d;
-    // Loading screen object: percent done before the current phase / in it, kind (2 =
-    // saving), 1 = only a line of text (saving during the mission).
+    // Loading screen object: percent done before the current phase / in it, kind,
+    // 1 = only a line of text (saving during the mission).
     constexpr int LS_Done = 0x08, LS_Phase = 0x10, LS_Kind = 0x14, LS_TextOnly = 0x24;
+    constexpr int LS_KindSaving = 2;   // value of LS_Kind
     static uintptr_t VideoSetMode = 0x8ed530;   // thiscall(video, mode*); get mode = GetScreenSize
 }
 static void LoadScreenMode640();
@@ -4116,7 +4117,7 @@ static DWORD g_loadScreenStart = 0;
 static int g_loadScreenShown = 0;       // percent
 static void __fastcall Hook_LoadScreenBeginGeneric(void* self, void* edx, uint32_t kind)
 {
-    LoadScreenMode640();
+    if (g_cfg.hdMenus) LoadScreenMode640();
     g_loadScreenStart = GetTickCount();
     g_loadScreenShown = 0;
     ((PFN_Void1)addr::LoadScreenBeginGeneric)(self, edx, (void*)(uintptr_t)kind);
@@ -4130,7 +4131,7 @@ static void __fastcall Hook_LoadScreenDraw(void* self, void* edx)
     uintptr_t s = (uintptr_t)self;
     int& done = At<int>(s, addr::LS_Done);
     int& phase = At<int>(s, addr::LS_Phase);
-    if (At<int>(s, addr::LS_Kind) == 2 && !At<uint8_t>(s, addr::LS_TextOnly)) {
+    if (At<int>(s, addr::LS_Kind) == addr::LS_KindSaving && !At<uint8_t>(s, addr::LS_TextOnly)) {
         const int oldDone = done, oldPhase = phase, target = (std::min)(oldDone + oldPhase, 100);
         phase = 0;
         while (g_loadScreenShown + SAVE_SCREEN_STEP < target) {
@@ -4211,10 +4212,18 @@ static void PatchHDMenus()
     ok += PatchBranch(addr::Site_MissionActivateMode, addr::ScreenSetMode, (void*)&Hook_MissionActivateMode) ? 1 : 0;
     ok += PatchBranch(addr::Site_MissionReload, addr::MissionReload, (void*)&Hook_MissionReload) ? 1 : 0;
     ok += PatchBranch(addr::Site_LoadScreenBegin, addr::LoadScreenBegin, (void*)&Hook_LoadScreenBegin) ? 1 : 0;
+    Log("HD pause menu: %d/5 patched\n", ok);
+}
+
+// Generic loading screen: always installed. It times the saving screen, and sets
+// 640x480 for the HD pause menu (HDMenus).
+static void PatchSaveScreen()
+{
+    int ok = 0;
     for (uintptr_t site : addr::Sites_LoadScreenBeginGeneric)
         ok += PatchBranch(site, addr::LoadScreenBeginGeneric, (void*)&Hook_LoadScreenBeginGeneric) ? 1 : 0;
-    Log("HD pause menu: %d/7 patched\n", ok);
-    Log("save screen: %s\n", PatchBranch(addr::Site_LoadScreenDraw, addr::LoadScreenDraw, (void*)&Hook_LoadScreenDraw) ? "ok" : "site mismatch");
+    ok += PatchBranch(addr::Site_LoadScreenDraw, addr::LoadScreenDraw, (void*)&Hook_LoadScreenDraw) ? 1 : 0;
+    Log("save screen: %d/3 patched\n", ok);
 }
 
 // ---------------------------------------------------------------------------
@@ -4466,6 +4475,7 @@ static void Init()
         if (GetPrivateProfileIntA(MOD_NAME, "Optimizations", 1, ini)) PatchPerformance();
     }
     if (g_cfg.hdMenus) PatchHDMenus();
+    PatchSaveScreen();
     if (g_cfg.hdMenus && g_cfg.pauseScale) PatchScaledPauseOnce();
     // Load the DirectDraw backend now, so cnc-ddraw can install its input
     // hooks before the game creates its DirectInput devices.
