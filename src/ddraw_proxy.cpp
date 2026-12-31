@@ -14,7 +14,7 @@
 // menu (Ctrl+Shift+F10). See README.md and docs/TECHNICAL.md.
 
 #define MOD_NAME "Commandos2-ModernPatch"   // ini/log/folder name in the game directory
-#define MOD_VERSION "1.5.3"
+#define MOD_VERSION "1.5.4"
 
 #include <windows.h>
 #include <mmsystem.h>
@@ -3016,6 +3016,28 @@ static void PatchInventoryDoubleClick()
 }
 
 // ---------------------------------------------------------------------------
+// Crash at startup with some gaming mice. To find a joystick the game asks
+// DirectInput 7 for every input device, and dinput.dll corrupts the heap while it
+// reads the HID collections of some mice (seen with an MCHOSE L7 Ultra). The game
+// only keeps joysticks, so it now asks for joysticks only.
+// ---------------------------------------------------------------------------
+namespace addr {
+    static uintptr_t Site_EnumDevicesType = 0x8eea98;   // push dwDevType of IDirectInput7::EnumDevices
+}
+constexpr uint8_t kOpPushImm8 = 0x6A, kDevTypeAll = 0, kDevTypeJoystick = 4;   // DIDEVTYPE_JOYSTICK
+
+static void PatchJoystickOnlyEnum()
+{
+    uint8_t* p = (uint8_t*)addr::Site_EnumDevicesType;
+    if (p[0] != kOpPushImm8 || p[1] != kDevTypeAll) { Log("joystick-only device scan: unexpected bytes\n"); return; }
+    DWORD old;
+    VirtualProtect(p + 1, 1, PAGE_EXECUTE_READWRITE, &old);
+    p[1] = kDevTypeJoystick;
+    VirtualProtect(p + 1, 1, old, &old);
+    Log("joystick-only device scan: ok\n");
+}
+
+// ---------------------------------------------------------------------------
 // Game bug: crash while drawing a polygon outline. The outline
 // routine (0x81b340) allocates three row buffers of width + 2 bytes, but its
 // neighbour scan (at 0x81b5dd) reads index width + 2. The byte past the end is
@@ -4335,6 +4357,7 @@ static void UseGogAddresses()
     // cheats, inventory quick clicks
     Site_CheatInput = 0x51cb10; CheatInput = 0x60ec10; Site_CheatMatch = 0x60ec66; CheatMatch = 0x718fc0;
     InvGridEventCases = 0x5d5540;
+    Site_EnumDevicesType = 0x4107fc;
     GameAlloc = 0x4113f0;
     Sites_PolygonRowAlloc[0] = 0x946a67; Sites_PolygonRowAlloc[1] = 0x946a71; Sites_PolygonRowAlloc[2] = 0x946a7b;
     Site_EffectRowFetch = 0x90c537; EffectRowFetch_Resume = 0x90c541;
@@ -4423,6 +4446,7 @@ static void Init()
     PatchCursorBeyondDesktop();
     PatchCheats();
     PatchInventoryDoubleClick();   // game bug fix
+    PatchJoystickOnlyEnum();       // game bug fix
     PatchPolygonRowOverread();     // game bug fix
     PatchEffectRowOverread();      // game bug fix
     if (!g_gog) {

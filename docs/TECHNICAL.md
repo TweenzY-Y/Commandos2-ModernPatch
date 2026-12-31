@@ -430,3 +430,16 @@ double-click time and 5 pixels of the previous one becomes event `0x208` instead
 switch maps `event - 0x201` through the byte table at `0x93092C`; the patch sends `0x208`
 to the `0x202` case, as the game already does for `0x20A`/`0x204`. Applied independent of
 `Enabled`.
+
+### Game bug: crash at start with some gaming mice
+
+To find a joystick, the input setup (`0x8ee9d0`, GOG `0x410730`) calls
+`IDirectInput7::EnumDevices` with device type 0, which lists every input device. While
+it reads the HID collections of some mice, `dinput.dll` corrupts the process heap (seen
+with an MCHOSE L7 Ultra: a small DirectInput 7 test program that only enumerates exits
+with `0xC0000374`, heap corruption). The GOG build then crashes in `ntdll` inside the
+next `DirectSoundCreate` call (`0x450445`), before the game window opens. The Steam build
+has the same corruption and happens to survive it. The enumeration callback only keeps
+devices of type 4 (joystick) or 1, so the patch changes the device type argument (`push
+0` at `0x8eea98`, GOG `0x4107fc`) to 4 (`DIDEVTYPE_JOYSTICK`), which lists only joysticks
+and does not touch the mice. Applied independent of `Enabled`.
