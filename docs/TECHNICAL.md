@@ -440,3 +440,16 @@ ends in "INCORRECT KEY". The patch clears the key and the field at the call that
 message (`0x7c37e6`, GOG `0x48e1a2`). Once the message is answered the game repeats the
 click on Start Game and gets to that call again; only then is the key cleared, because
 without a key the repeated click would start the selected mission. Applied independent of `Enabled`.
+
+### Game bug: crash at start with some gaming mice
+
+To find a joystick, the input setup (`0x8ee9d0`, GOG `0x410730`) calls
+`IDirectInput7::EnumDevices` with device type 0, which lists every input device. While
+it reads the HID collections of some mice, `dinput.dll` corrupts the process heap (seen
+with an MCHOSE L7 Ultra: a small DirectInput 7 test program that only enumerates exits
+with `0xC0000374`, heap corruption). The GOG build then crashes in `ntdll` inside the
+next `DirectSoundCreate` call (`0x450445`), before the game window opens. The Steam build
+has the same corruption and happens to survive it. The enumeration callback only keeps
+devices of type 4 (joystick) or 1, so the patch changes the device type argument (`push
+0` at `0x8eea98`, GOG `0x4107fc`) to 4 (`DIDEVTYPE_JOYSTICK`), which lists only joysticks
+and does not touch the mice. Applied independent of `Enabled`.
