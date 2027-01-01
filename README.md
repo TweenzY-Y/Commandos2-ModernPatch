@@ -62,6 +62,8 @@ It also fixes several bugs of the original game at modern resolutions.
   GOG version).
 - The cheat password changed in the Steam version: both `PYROFOREVER` and the classic
   `GONZOANDJON` work, or enable cheats with `Cheats=1`.
+- Quicksave and Save Game in the pause menu gave no sign that the game was saved: the
+  "Saving, please wait" screen is now shown long enough to be seen.
 
 **Performance**
 - Faster rendering of water, and of the map while the camera is still.

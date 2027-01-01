@@ -306,6 +306,12 @@ briefing / mission set their resolution. `CMAJuego::Activate` (`0x7abc10`) keeps
 while a mission reload is pending (byte `+9`, reload `0x447640` at `0x7abc46`) and switches
 to the game resolution afterwards.
 
+Saving from the pause menu is done in a few milliseconds, so its screen was never seen.
+The draw call of the progress bar (`0x40799d` -> `0x406af0`, GOG `0x4e0ea5` -> `0x4e0ee0`)
+also draws the steps in between when saving (kind 2), so that the fuse takes 0.7 s; a slower
+save is not delayed. Saving during the mission shows only a line of text and is left alone.
+These hooks are installed also with `HDMenus=0`; only the switch to 640x480 depends on it.
+
 ## Zoom memory
 
 Entering or leaving a building, or looking into one, shows another scene in the world
