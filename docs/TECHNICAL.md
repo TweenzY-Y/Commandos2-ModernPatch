@@ -319,6 +319,20 @@ the main viewer the patch stores the zoom relative to the scene's default when t
 changes, separately for outdoor maps and interiors, and passes the remembered zoom when
 the caller asks for the default. The memory is reset when the mission changes.
 
+## Mouse wheel zoom
+
+Once per tick the mission view's update asks the input object (`CJuego+0xB4`) which actions
+of the key mapping are held: `0x79b340` (GOG `0x470b30`; thiscall: action, `ret 4`). The
+actions are the entries of the name table at `0xBD58C0`: 0/1 = fast/slow, 2 = `ZOOM_IN`,
+3 = `ZOOM_OUT`, 4 = `ZOOM_NORMAL`, 5–8 = scrolling. Zooming in is asked at `0x439dca` (GOG
+`0x515ca6`), zooming out at `0x439ef7` (GOG `0x515de4`), the normal zoom at `0x439f47` (GOG
+`0x515e4a`). A yes to the first two starts a move to the next zoom level (`0x4808c0` in,
+`0x4805d0` out; levels at `0xB92100`, about 1.4x apart) which takes 6 ticks (2 fast, 13 slow);
+all three are ignored until it ends. The patch answers yes for 6 ticks per wheel notch, so
+every notch is one level. A click on the wheel answers yes to the normal zoom for 7 ticks, so
+it also works while a move is under way, but not with Alt, which turns the view in interiors.
+Both come from the mouse messages in the window subclass. Not applied with `Enabled=0`.
+
 ## Diagnostics
 
 Always on: a vectored exception handler logs access violations inside the game code
@@ -463,3 +477,26 @@ double-click time and 5 pixels of the previous one becomes event `0x208` instead
 switch maps `event - 0x201` through the byte table at `0x93092C`; the patch sends `0x208`
 to the `0x202` case, as the game already does for `0x20A`/`0x204`. Applied independent of
 `Enabled`.
+
+### Game bug: no mission starts after an incorrect key
+
+The Missions screen (`CPantallaMenuMisiones`) keeps the last key entered in KEYED MISSION
+and tries it on every start (`0x7c36a0`, GOG `0x48e060`). An emptied field does not replace
+it (`0x885d40`, GOG `0x8e1730`, ignores blank text), so after an incorrect key every start
+ends in "INCORRECT KEY". The patch clears the key and the field at the call that opens the
+message (`0x7c37e6`, GOG `0x48e1a2`). Once the message is answered the game repeats the
+click on Start Game and gets to that call again; only then is the key cleared, because
+without a key the repeated click would start the selected mission. Applied independent of `Enabled`.
+
+### Game bug: crash at start with some gaming mice
+
+To find a joystick, the input setup (`0x8ee9d0`, GOG `0x410730`) calls
+`IDirectInput7::EnumDevices` with device type 0, which lists every input device. While
+it reads the HID collections of some mice, `dinput.dll` corrupts the process heap (seen
+with an MCHOSE L7 Ultra: a small DirectInput 7 test program that only enumerates exits
+with `0xC0000374`, heap corruption). The GOG build then crashes in `ntdll` inside the
+next `DirectSoundCreate` call (`0x450445`), before the game window opens. The Steam build
+has the same corruption and happens to survive it. The enumeration callback only keeps
+devices of type 4 (joystick) or 1, so the patch changes the device type argument (`push
+0` at `0x8eea98`, GOG `0x4107fc`) to 4 (`DIDEVTYPE_JOYSTICK`), which lists only joysticks
+and does not touch the mice. Applied independent of `Enabled`.
