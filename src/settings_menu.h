@@ -84,6 +84,9 @@ static void MenuInit()
             { { "1280x720", "1280x720" }, { "1366x768", "1366x768" }, { "1600x900", "1600x900" },
               { "1920x1080", "1920x1080" }, { "2560x1080", "2560x1080" }, { "2560x1440", "2560x1440" },
               { "3440x1440", "3440x1440" }, { "3840x2160", "3840x2160" } });
+    MenuAdd("Keys", "Keys", "WASD or ESDF move the camera and drive vehicles, with Alt they turn the camera; some actions "
+            "move to other keys, shown on their buttons. Your own keys are kept.", 0, false,
+            { { "0", "Original" }, { "1", "WASD" }, { "2", "ESDF" } });
     MenuAdd("Cheats", "Cheat keys", "Cheat keys work without typing the password.", 0, false, ONOFF);
     // ---- advanced
     MenuAdd("Menus", "Smooth cursor in menus", "Extra frames in the game's menus and the pause menu.",
@@ -140,6 +143,18 @@ static void MenuInit()
     }
 }
 
+// The keys are not in the ini: the game's key mapping file tells which are in use.
+static void MenuReadKeys()
+{
+    for (auto& o : g_menu.opts) {
+        if (strcmp(o.key, "Keys")) continue;
+        const int now = CurrentKeys();
+        o.choices.resize(PresetCount);
+        if (now == PresetCount || HaveOwnKeys()) o.choices.push_back({ "3", "Your own" });
+        o.cur = now < 0 ? 0 : now;
+    }
+}
+
 static bool PatchScaledPauseOnce();
 static bool PatchUiScaleOnce();
 
@@ -175,6 +190,13 @@ static void MenuChange(int optIndex, int delta)
     MenuOpt& o = g_menu.opts[optIndex];
     int n = (int)o.choices.size();
     o.cur = ((o.cur + delta) % n + n) % n;
+    if (!strcmp(o.key, "Keys")) {
+        const bool ok = UseKeys(o.cur);
+        Log("settings menu: Keys=%s %s\n", o.choices[o.cur].text.c_str(), ok ? "ok" : "failed");
+        MenuReadKeys();
+        g_menu.dirty = true;
+        return;
+    }
     char ini[MAX_PATH];
     MenuIniPath(ini, sizeof(ini));
     WritePrivateProfileStringA(MOD_NAME, o.key, o.choices[o.cur].ini.c_str(), ini);
@@ -422,7 +444,7 @@ static void MenuOpen(bool open)
     if (open == g_menu.open) return;
     MenuInit();
     g_menu.open = open;
-    if (open) { MenuSetTab(g_menu.tab); g_menu.dirty = true; }
+    if (open) { MenuReadKeys(); MenuSetTab(g_menu.tab); g_menu.dirty = true; }
     else g_menu.releaseWait = true;
     Log("settings menu %s\n", open ? "opened" : "closed");
 }

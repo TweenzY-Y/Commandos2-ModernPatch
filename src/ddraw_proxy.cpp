@@ -3268,6 +3268,164 @@ static void PatchEffectRowOverread()
 }
 
 // ---------------------------------------------------------------------------
+// Key mapping (MAPEADOINPUT.MSB): each key keeps a fixed list of the 20 actions
+// that use it, and loading (Steam 0x7a5f10, GOG 0x4668e4) does not check the limit. ALT is
+// already in 19, so a few more ALT combinations overwrite the next keys and crash
+// the game. The list is only searched for actions whose last key was pressed, so
+// the other keys of a combination do not need to be listed.
+// ---------------------------------------------------------------------------
+static uintptr_t g_keyListAdd = 0x7a5f17, g_keyListSkip = 0x7a5f4c;
+// eax = key, [esp+0x24] = its position in the combination, [esp+0x2c] = number of keys
+__declspec(naked) static void Stub_KeyListAdd()
+{
+    __asm {
+        mov ecx, dword ptr [esp + 0x24]
+        inc ecx
+        cmp ecx, dword ptr [esp + 0x2c]
+        jne skip_
+        mov ecx, dword ptr [esp + 0x14]
+        imul eax, eax, 0x68
+        jmp dword ptr [g_keyListAdd]
+    skip_:
+        jmp dword ptr [g_keyListSkip]
+    }
+}
+
+// The same for the GOG version.
+__declspec(naked) static void Stub_KeyListAddGog()
+{
+    __asm {
+        mov ecx, dword ptr [esp + 0x24]
+        inc ecx
+        cmp ecx, dword ptr [esp + 0x2c]
+        jne skip_
+        lea ecx, [eax + eax * 2]
+        xor esi, esi
+        lea edx, [eax + ecx * 4]
+        jmp dword ptr [g_keyListAdd]
+    skip_:
+        jmp dword ptr [g_keyListSkip]
+    }
+}
+
+static void PatchKeyListOverflow()
+{
+    static const uint8_t code[] = { 0x8B, 0x4C, 0x24, 0x14, 0x6B, 0xC0, 0x68, 0x8B, 0x7C, 0x08, 0x18 };
+    static const uint8_t codeGog[] = { 0x8D, 0x0C, 0x40, 0x33, 0xF6, 0x8D, 0x14, 0x88 };
+    const bool ok = g_gog ? PatchJmp(0x4668e4, codeGog, sizeof(codeGog), (void*)&Stub_KeyListAddGog)
+                          : PatchJmp(0x7a5f10, code, sizeof(code), (void*)&Stub_KeyListAdd);
+    Log("key combination limit fix: %s\n", ok ? "ok" : "failed");
+}
+
+// ---------------------------------------------------------------------------
+// Scrolling with letter keys (WASD, ESDF). The game reads SCROLL_x (KEY_D) from the
+// key mapping, but it only tracks 32 keys as "held down" and no letter is among
+// them, so a letter never scrolls. Answer for the letters, alone or with ALT, at the
+// places where the mission asks whether a key that scrolls, turns the camera or drives
+// a vehicle is held.
+// ---------------------------------------------------------------------------
+struct GameKeyCombo { int count; int keys[3]; int blockerCount; int* blockers; };
+struct GameKey      { int code; const char* name; bool shared, untracked; int device; int index; int actionCount; int actions[20]; };
+static_assert(sizeof(GameKeyCombo) == 0x18 && sizeof(GameKey) == 0x68, "game structures");
+
+typedef bool (__fastcall* PFN_ActionHeld)(void* map, void* edx, int action);
+static uintptr_t kActionHeld = 0x79b340;
+static uintptr_t kSitesScrollHeld[14] = { 0x439c2c, 0x439c55, 0x439c7e, 0x439ca6,     // left, right, up, down
+                                          0x439cdb, 0x439d1f,                         // CAMARA_LEFT, CAMARA_RIGHT: turn
+                                          0x89bacc, 0x89bae6, 0x89baff, 0x89bb19,     // VEHICULO_x, the same four directions
+                                          0x8cb2c6, 0x8cb2e0, 0x8cb2f9, 0x8cb313 };
+
+static bool __fastcall Hook_ScrollHeld(void* map, void* edx, int action)
+{
+    if (((PFN_ActionHeld)kActionHeld)(map, edx, action)) return true;
+    if (GetAsyncKeyState(VK_CONTROL) & 0x8000) return false;   // Ctrl+S saves
+    const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    const uintptr_t m = (uintptr_t)map;
+    const int n = At<int>(m, 0x3898 + action * 12);
+    const GameKeyCombo* combos = At<GameKeyCombo*>(m, 0x389c + action * 12);
+    for (int i = 0; i < n; i++) {
+        const GameKey* keys = (const GameKey*)(m + 4);
+        if (combos[i].count != (alt ? 2 : 1) || (alt && strcmp(keys[combos[i].keys[0]].name, "KEY_ALT"))) continue;
+        const GameKey& key = keys[combos[i].keys[alt ? 1 : 0]];
+        if (key.device != 0 || key.code < 'A' || key.code > 'Z') continue;
+        if (!(GetAsyncKeyState(key.code) & 0x8000) || MenuBlocksGame()) continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+        return pid == GetCurrentProcessId();
+    }
+    return false;
+}
+
+static void PatchLetterScroll()
+{
+    bool ok = true;
+    for (uintptr_t site : kSitesScrollHeld)
+        ok &= PatchBranch(site, kActionHeld, (void*)&Hook_ScrollHeld);
+    Log("scrolling with letter keys: %s\n", ok ? "ok" : "failed");
+}
+
+// ---------------------------------------------------------------------------
+// Key shown on the action buttons. The game cuts the name of the key to one letter,
+// so ALT+Y would be shown as "A". Show the whole combination and widen the black
+// box behind it, which is part of the button's picture (one letter wide).
+// ---------------------------------------------------------------------------
+typedef void (__fastcall* PFN_KeyText)(void* map, void* edx, int action, char* out, int size, int brackets);
+typedef void (__fastcall* PFN_DrawText)(void* canvas, void* edx, void* font, int x, int y, uint32_t color, const char* text, int a6);
+typedef uint16_t (__fastcall* PFN_FontGlyph)(void* font, void* edx, uint32_t ch);
+typedef int (__fastcall* PFN_FontAdvance)(void* font, void* edx, uint32_t glyph);
+static uintptr_t kKeyText = 0x79b600, kDrawText = 0x7d6aa0, kFontAdvance = 0x7d6fc0, kFontGlyph = 0x7d6f90;
+static uintptr_t kSiteButtonKeyText = 0x939db9, kSiteButtonKeyDraw = 0x939e52;
+static char g_buttonKey[24];   // "ALT+Y", or empty for a single key
+
+static void __fastcall Hook_ButtonKeyText(void* map, void* edx, int action, char* out, int size, int brackets)
+{
+    ((PFN_KeyText)kKeyText)(map, edx, action, out, size, brackets);
+    g_buttonKey[0] = 0;
+    const uintptr_t m = (uintptr_t)map;
+    if (At<int>(m, 0x3898 + action * 12) < 1) return;
+    const GameKeyCombo& combo = At<GameKeyCombo*>(m, 0x389c + action * 12)[0];
+    if (combo.count != 2) return;
+    const GameKey* keys = (const GameKey*)(m + 4);
+    const char* first = keys[combo.keys[0]].name;
+    _snprintf_s(g_buttonKey, _TRUNCATE, "%s+%s", strcmp(first, "CONTROL") ? first : "CTRL", keys[combo.keys[1]].name);
+}
+
+static void __fastcall Hook_ButtonKeyDraw(void* canvas, void* edx, void* font, int x, int y, uint32_t color, const char* text, int a6)
+{
+    if (g_buttonKey[0]) {
+        text = g_buttonKey;
+        int width = 0;
+        for (const char* c = text; *c; c++)
+            width += ((PFN_FontAdvance)kFontAdvance)(font, nullptr, ((PFN_FontGlyph)kFontGlyph)(font, nullptr, (uint8_t)*c));
+        const uintptr_t surf = *(uintptr_t*)canvas;
+        const RECT box = { x - 3, y - 7, x + width + 1, y + 3 };
+        int pitch;
+        if (box.left >= 0 && box.top >= 0 && box.right <= At<int>(surf, 0x10) && box.bottom <= At<int>(surf, 0x14))
+            if (uint16_t* px = LockSurface(surf, &pitch)) {
+                for (int row = box.top; row < box.bottom; row++)
+                    for (int col = box.left; col < box.right; col++)
+                        px[(size_t)row * pitch + col] = row == box.top || col == box.left ? 0x6B4D : 0;
+                UnlockSurface(surf);
+            }
+    }
+    ((PFN_DrawText)kDrawText)(canvas, edx, font, x, y, color, text, a6);
+}
+
+static void PatchButtonKeys()
+{
+    const bool ok = PatchBranch(kSiteButtonKeyText, kKeyText, (void*)&Hook_ButtonKeyText) &&
+                    PatchBranch(kSiteButtonKeyDraw, kDrawText, (void*)&Hook_ButtonKeyDraw);
+    Log("key combinations on buttons: %s\n", ok ? "ok" : "failed");
+}
+
+// Key presets (key_presets.h)
+static uintptr_t kFileManager = 0xbcbaec, kOutputDir = 0x128;   // the path of the OUTPUT folder, or of the game for GOG
+static const char* g_outputPrefix = "";
+static uintptr_t kReadGameFile = 0x8e7d70, kGameFree = 0x8ff02a, kGame = 0xbcbad4, kReloadKeys = 0x793760;
+static uintptr_t kKeysLoad = 0x7c08f0, kKeysSave = 0x7c0820;
+static uintptr_t kSiteKeysOpen = 0x7c0e52, kSiteKeysReset = 0x7c0b2a, kSiteKeysClose = 0x7c0e97;
+
+// ---------------------------------------------------------------------------
 // Interface scaling (UIScale). The mission's windows are a flat list under the
 // root window (V_CVentana, vtable 0xAF2E94, draw = vtbl[2] drawing the children):
 // the world viewer covering the screen, plus small interface windows at native
@@ -4456,6 +4614,20 @@ static void UseGogAddresses()
     Site_CursorDrawNow = 0; CursorDrawNow = 0;
     Sites_CursorDrawInner[0] = 0x90ac69; Sites_CursorDrawInner[1] = 0x90ad5f; CursorDrawInner = 0x90ad70;
     IAT_GetCursorPos = 0xBAAC14;
+    // letter keys, key presets
+    kActionHeld = 0x470b30;
+    {
+        const uintptr_t t[] = { 0x515b15, 0x515b37, 0x515b58, 0x515b7a, 0x515ba8, 0x515bf1,
+                                0x4cbb26, 0x4cbb40, 0x4cbb5a, 0x4cbb73, 0x4d8377, 0x4d8391, 0x4d83ab, 0x4d83c4 };
+        for (int i = 0; i < 14; i++) kSitesScrollHeld[i] = t[i];
+    }
+    g_keyListAdd = 0x4668ec; g_keyListSkip = 0x46691e;
+    kKeyText = 0x470e50; kDrawText = 0x424980; kFontAdvance = 0x4310c0; kFontGlyph = 0x431090;
+    kSiteButtonKeyText = 0x871239; kSiteButtonKeyDraw = 0x871313;
+    kFileManager = 0xb584a0; kOutputDir = 1; g_outputPrefix = "OUTPUT\\";
+    kReadGameFile = 0x41cfa0; kGameFree = 0x411410; kGame = 0xb58488; kReloadKeys = 0x455980;
+    kKeysLoad = 0x487520; kKeysSave = 0x486d60;
+    kSiteKeysOpen = 0x48682e; kSiteKeysReset = 0x48abb9; kSiteKeysClose = 0x4868a6;
     // not available: faster water rendering (inlined in this build)
     // HD pause menu
     VT_MenuInGame = 0xAE8E60; Site_PauseWorld = 0x464168; MisionDraw = 0x51c810; Site_PauseScreenSz = 0x464178;
@@ -4524,6 +4696,7 @@ static void UseGogAddresses()
     Game_ObjProject = (PFN_Project)ObjProject;
 }
 
+#include "key_presets.h"
 #include "settings_menu.h"
 
 static void Init()
@@ -4574,6 +4747,10 @@ static void Init()
     PatchPolygonRowOverread();     // game bug fix
     PatchIncorrectKey();           // game bug fix
     PatchEffectRowOverread();      // game bug fix
+    PatchKeyListOverflow();        // game bug fix
+    PatchLetterScroll();
+    PatchButtonKeys();
+    PatchKeysScreen();
     if (!g_gog) {
         char ini[MAX_PATH];
         sprintf_s(ini, "%s\\" MOD_NAME ".ini", g_dir);

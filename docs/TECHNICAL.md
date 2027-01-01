@@ -357,6 +357,29 @@ from `GONZOANDJON` (original, Legacy) to `PYROFOREVER`. The patch replaces the m
 to accept both in any letter case, and with `Cheats=1` sets the flag before every input
 event.
 
+## Letter keys for the camera, key presets
+
+The addresses are those of the Steam version; `UseGogAddresses` has the GOG ones. The key
+mapping `MAPEADOINPUT.MSB` is read from the player's OUTPUT folder, or from `DATA\INTERFAZ`
+when there is none; lines are `( ACTION ( KEY KEY ) )` and an action can have several. The
+file in `DATA` is binary in the GOG version (`BSMB`, see `BinaryKeyMap`); the game reads
+both forms. The mapping object holds the keys from `+4` (0x68 bytes each) and for
+every action a count and a list of combinations at `+0x3898`/`+0x389C` (12 bytes per
+action). `0x793760` (`[0xBCBAD4]`) loads the file again.
+
+- **Scrolling:** `0x79b340` tells whether an action's key is held, but only 32 keys are
+  tracked and no letter is one of them, so a letter mapped to `SCROLL_UP` never scrolls. The
+  patch answers for letters (alone or with ALT) at the calls for `SCROLL_x` (`0x439c2c`..),
+  `CAMARA_LEFT/RIGHT` (`0x439cdb`, `0x439d1f`) and `VEHICULO_x` (`0x89bacc`.., `0x8cb2c6`..).
+- **Buttons:** the action buttons cut the key's name to one letter (`0x939db9`, drawn at
+  `0x939e52`); the patch draws the whole combination and widens the box behind it.
+- **Presets:** made from the game's own mapping (`0x8e7d70`, reads a game file as text) and
+  written to OUTPUT. A mapping that is no preset is first saved as `MAPEADOINPUT-OWN.MSB`.
+- **Configure Controls:** the panel loads with `0x7c08f0` (argument 1 = Reset) and writes
+  with `0x7c0820`, always the default mapping with single letters. For a mapping with more
+  than that, the patch writes once when it opens, and on closing carries only the
+  differences into the real mapping.
+
 ## Settings menu (Ctrl+Shift+F10)
 
 The hotkey is polled in the update hook. While the menu is open the game's logic update
@@ -434,6 +457,16 @@ The routine that turns an effect image into a sprite (row loop `0x80a790`, GOG
 above it at row pointer − row size. For row 0 that is memory before the image, and the
 value is used as a table index. The patch gives row 0 a copy of itself preceded by a
 row of zeros (row pointer load at `0x80a79a`, GOG `0x90c537`).
+
+### Game bug: crash with many key combinations
+
+The key mapping (`MAPEADOINPUT.MSB`, loaded by `0x7a5c50`) keeps for every key a fixed
+list of 20 actions that use it (key record of 0x68 bytes: count at `+0x14`, list at
+`+0x18`), and `0x7a5f10` appends without checking the limit. ALT is already in 19 of the
+default mapping's entries, so two more ALT combinations overwrite the next key and crash
+the game. The list is only searched for actions whose last key was pressed, so the patch
+lists a combination under its last key only. GOG: loaded by `0x466640`, appended at
+`0x4668e4`.
 
 ### Game bug: quick clicks ignored in the inventory
 
