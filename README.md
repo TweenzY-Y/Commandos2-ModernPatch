@@ -66,6 +66,9 @@ It also fixes several bugs of the original game at modern resolutions.
 **Performance**
 - Faster rendering of water, and of the map while the camera is still.
 - Faster interface scaling (`UIScale`), most noticeable in the inventory.
+- On computers too slow for all the extra frames, some are left out, so that the game no
+  longer runs in slow motion.
+- More frames per second while men run (Steam version).
 
 Original behaviour is kept where smoothing is not possible: character animation frames,
 the 3D portraits and the animated cursor run at their original speed.
@@ -121,7 +124,7 @@ and the `Commandos2-ModernPatch` folder.
 | `UIScale` | 0 | Interface size in missions: 0 = automatic (screen height / 720), 1 = original, or a factor such as 2 |
 | `CncDDraw` | 1 | 1 = borderless full screen via cnc-ddraw, 0 = system DirectDraw |
 | `Cheats` | 0 | 1 = cheat keys always active (see below) |
-| `Optimizations` | 1 | Faster rendering of water (Steam version) and of the map while the camera is still (0 = original code; not in the ini by default) |
+| `Optimizations` | 1 | Faster rendering of water and of the effects around running men (Steam version), and of the map while the camera is still (0 = original code; not in the ini by default) |
 | `MaxFps` | 0 | Frame rate cap, 0 = monitor refresh rate |
 | `Debug` | 0 | 1 = statistics in `Commandos2-ModernPatch.log` |
 
