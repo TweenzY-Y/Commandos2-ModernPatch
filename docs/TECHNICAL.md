@@ -96,6 +96,9 @@ clock of `1000 / MaxFps` ms. After the update the tick's frame waits for its slo
 the surface is locked) and is drawn with the matching interpolation factor; extra frames
 take the following slots until the next tick is due. With `Debug=1` the log contains a
 histogram of frame intervals (4 ms buckets) every 5 seconds.
+An extra frame that would make the next tick late by more than 3/4 of its interval is left out
+(`ExtraFrameFits`): later than a whole interval the schedule starts again, and the game ran in
+slow motion on computers that take more than about 25 ms to draw a frame.
 
 ## Interpolation
 
@@ -467,3 +470,10 @@ has the same corruption and happens to survive it. The enumeration callback only
 devices of type 4 (joystick) or 1, so the patch changes the device type argument (`push
 0` at `0x8eea98`, GOG `0x4107fc`) to 4 (`DIDEVTYPE_JOYSTICK`), which lists only joysticks
 and does not touch the mice. Applied independent of `Enabled`.
+
+## Performance: copy of the screen for effects
+
+The effects that bend the ground around a running man take a part of the screen into a picture
+with `0x7d3c90`, pixel by pixel. The copy of a row at `0x7d3d76` is replaced by `rep movsd`
+(`PatchPictureGrab`), only if the code there is the expected one. Steam version only. Part of
+`Optimizations=1`.

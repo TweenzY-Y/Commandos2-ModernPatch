@@ -758,6 +758,15 @@ static void __fastcall Hook_Update(void* self, void* edx)
 
 static void DrawFrameExtra(uintptr_t juego, uintptr_t wm, float alpha);
 
+static double g_frameCost = 0.0;       // ms that the last frame took to draw
+// The ticks have a fixed schedule, so a frame that ends a little after the next one is due does
+// no harm. But a tick late by more than a whole interval starts the schedule again, and the
+// game runs in slow motion: a frame that would end close to that is not drawn.
+static bool ExtraFrameFits(double start, double cost, double deadline, double interval)
+{
+    return start + cost <= deadline + interval * 0.75;
+}
+
 // The game's frame (draw + built-in frame limiter).
 static void NoteFrameSurface(void* canvas);
 static void DumpBmp(const char* name, const uint16_t* src, int w, int h, int pitchPx, bool is555);
@@ -769,12 +778,14 @@ static void __fastcall Hook_Frame(void* self, void* edx, void* canvas)
     uint8_t limited = At<uint8_t>(juego, addr::J_FpsLimited);
     At<uint8_t>(juego, addr::J_FpsLimited) = 0;   // we do the pacing
     g_alpha = g_tickFrameAlpha;
+    const double began = NowMs();
     g_interpolating = true;
     Game_Frame(self, edx, canvas);
     PauseComposite(canvas);
     MenuDraw(canvas);
     g_interpolating = false;
     At<uint8_t>(juego, addr::J_FpsLimited) = limited;
+    g_frameCost = NowMs() - began;
     g_statFrames++; StatFrameInterval();
 }
 
@@ -1770,6 +1781,7 @@ static void __fastcall Hook_EndIter(void* canvas, void* edx)
         // the next tick's frame.
         double nextFrame = g_nextFrameSlot;
         if (!canDraw || nextFrame + 0.5 > deadline) break;
+        if (!ExtraFrameFits((std::max)(nextFrame, NowMs()), g_frameCost, deadline, g_tickInterval)) break;
         WaitUntil(nextFrame);
         double now = NowMs();
         g_nextFrameSlot = nextFrame + frameMs;
@@ -2945,6 +2957,41 @@ static int SelfTestRastEdgeUV()
     return bad;
 }
 
+// Taking a part of the screen into a picture (0x7d3c90, used by the effects that bend the ground
+// around a running man) copies it pixel by pixel. At the copy of a row, 0x7d3d76: eax = to,
+// ecx = from, edx = pixels; it goes on at 0x7d3e14 with edi and ebx as they were.
+static const uint8_t kCopyRow[] = {
+    0x57,               // push edi
+    0x8B, 0xF8,         // mov edi, eax
+    0x8B, 0xF1,         // mov esi, ecx
+    0x8B, 0xCA,         // mov ecx, edx
+    0xD1, 0xE9,         // shr ecx, 1          carry: an odd pixel
+    0xF3, 0xA5,         // rep movsd
+    0x13, 0xC9,         // adc ecx, ecx
+    0xF3, 0x66, 0xA5,   // rep movsw
+    0x5F,               // pop edi
+};
+static bool PatchPictureGrab()
+{
+    uint8_t* const at = (uint8_t*)0x7d3d76;
+    constexpr int kNext = 0x7d3e14 - 0x7d3d76;
+    static const uint8_t before[] = { 0xA8, 0x03, 0x74, 0x1C, 0x66, 0x8B, 0x09, 0x66, 0x89, 0x08, 0x8B, 0x45, 0x10, 0x8B, 0x4D, 0x0C,
+                                      0x83, 0xC0, 0x02, 0x83, 0xC1, 0x02, 0x4A };
+    static const uint8_t next[] = { 0x47, 0x4A, 0x89, 0x55, 0xFC, 0x89, 0x7D, 0xF0 };
+    if (memcmp(at, before, sizeof(before)) || memcmp(at + kNext, next, sizeof(next))) return false;
+    uint8_t code[sizeof(kCopyRow) + 5];
+    memcpy(code, kCopyRow, sizeof(kCopyRow));
+    code[sizeof(kCopyRow)] = 0xE9;
+    const int32_t rel = kNext - (int)sizeof(code);
+    memcpy(code + sizeof(kCopyRow) + 1, &rel, 4);
+    DWORD old;
+    if (!VirtualProtect(at, sizeof(code), PAGE_EXECUTE_READWRITE, &old)) return false;
+    memcpy(at, code, sizeof(code));
+    VirtualProtect(at, sizeof(code), old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, sizeof(code));
+    return true;
+}
+
 static void PatchPerformance()
 {
     int bad = SelfTestRastEdgeUV();
@@ -2957,6 +3004,7 @@ static void PatchPerformance()
     bool ok = PatchJmp(addr::RastEdgeUV, prolog, sizeof(prolog), (void*)&Fast_RastEdgeUV);
     if (badSpan == 0)
         ok &= PatchJmp(addr::WaterSpanRow, prologSpan, sizeof(prologSpan), (void*)&Fast_WaterSpanRow);
+    Log("fast copy of the screen for effects: %s\n", PatchPictureGrab() ? "ok" : "FAILED");
     Log("rasterizer optimizations: %s%s\n", ok ? "ok" : "FAILED", badSpan ? " (water spans NOT replaced)" : "");
 }
 
