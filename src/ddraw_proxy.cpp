@@ -1280,9 +1280,13 @@ namespace addr {
 }
 static PFN_Void0 Game_CursorAnimTick = (PFN_Void0)addr::CursorAnimTick;
 
+static void NoteRing(void* self);
+
 static void __fastcall Hook_CursorAnimTick(void* self, void* edx)
 {
-    if (!g_inExtraFrame) Game_CursorAnimTick(self, edx);
+    if (g_inExtraFrame) return;
+    Game_CursorAnimTick(self, edx);
+    NoteRing(self);
 }
 
 // Inventory pick-up shine (bonus books): the inventory manager's draw (0x8a00b0)
@@ -4422,6 +4426,8 @@ static bool IsGogBuild()
            !IsBadReadPtr((void*)0xAEB914, 4) && *(uint32_t*)0xAEB914 == 0x520930;
 }
 
+#include "ring_hd.h"
+
 static void UseGogAddresses()
 {
     using namespace addr;
@@ -4456,6 +4462,7 @@ static void UseGogAddresses()
     Site_CursorDrawNow = 0; CursorDrawNow = 0;
     Sites_CursorDrawInner[0] = 0x90ac69; Sites_CursorDrawInner[1] = 0x90ad5f; CursorDrawInner = 0x90ad70;
     IAT_GetCursorPos = 0xBAAC14;
+    VT_VisualSprite = 0xAEC154; VisualSpriteDraw = 0x941610; RingBlit = 0x4328c0;
     // not available: faster water rendering (inlined in this build)
     // HD pause menu
     VT_MenuInGame = 0xAE8E60; Site_PauseWorld = 0x464168; MisionDraw = 0x51c810; Site_PauseScreenSz = 0x464178;
@@ -4558,6 +4565,7 @@ static void Init()
     } else if (IsGogBuild()) {
         g_gog = true;
         UseGogAddresses();
+        SetCurrentDirectoryA(g_dir);   // Steam starts its Legacy version in the folder above, with the other version's DATA
         if (g_cfg.debug > 1) g_cfg.debug = 1;
         Log("game version: GOG / original 2001 build (no water rendering optimization)\n");
     } else {
@@ -4580,6 +4588,7 @@ static void Init()
         if (GetPrivateProfileIntA(MOD_NAME, "Optimizations", 1, ini)) PatchPerformance();
     }
     if (g_cfg.hdMenus) PatchHDMenus();
+    PatchRing();
     if (g_cfg.hdMenus && g_cfg.pauseScale) PatchScaledPauseOnce();
     // Load the DirectDraw backend now, so cnc-ddraw can install its input
     // hooks before the game creates its DirectInput devices.
