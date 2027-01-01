@@ -69,6 +69,8 @@ static void MenuInit()
             0, false, ONOFF);
     MenuAdd("Mouse", "Smooth cursor", "The arrow and dragged inventory items follow the mouse every frame.",
             0, false, ONOFF);
+    MenuAdd("WheelZoom", "Mouse wheel zoom", "In missions the mouse wheel zooms in and out, and a click on it "
+            "returns to the normal zoom.", 0, false, ONOFF);
     MenuAdd("MaxFps", "Frame rate limit", "Maximum frames per second. The speed of the game does not change.",
             0, false, { { "0", "Monitor refresh rate" }, { "30", "30" }, { "60", "60" }, { "75", "75" },
                         { "100", "100" }, { "120", "120" }, { "144", "144" }, { "165", "165" },
@@ -152,6 +154,7 @@ static void MenuApply(const MenuOpt& o)
     else if (!strcmp(o.key, "Camera"))  g_cfg.camera = n != 0;
     else if (!strcmp(o.key, "Objects")) g_cfg.objects = n != 0;
     else if (!strcmp(o.key, "Mouse"))   g_cfg.mouse = n != 0;
+    else if (!strcmp(o.key, "WheelZoom")) g_cfg.wheelZoom = n != 0;
     else if (!strcmp(o.key, "Menus"))   g_cfg.menus = n != 0;
     else if (!strcmp(o.key, "Cheats"))  g_cfg.cheats = n != 0;
     else if (!strcmp(o.key, "RightClickEnemyView")) g_cfg.enemyView = n != 0;
