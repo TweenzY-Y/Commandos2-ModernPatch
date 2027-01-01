@@ -786,7 +786,6 @@ static void __fastcall Hook_Frame(void* self, void* edx, void* canvas)
 #include <map>
 #include <set>
 #include <algorithm>
-#include <memory>
 
 
 namespace diag {
@@ -2197,9 +2196,6 @@ namespace addr {
     static uintptr_t Site_DrawCursorJmp = 0x791138;    // jmp in CJuego::DrawCursor
 }
 static void DrawRealCursor(void* canvas);
-static void DrawPointer(void* cur, void* canvas);
-static void DrawPointerNow(void* cur);
-template <class Draw> static void WithHdPointer(void* cur, Draw draw);
 static int g_uiLastCount = 0;   // enlarged interface areas shown in the last frame
 static bool UiCursorMapped();
 static bool MenuBlocksGame();
@@ -2218,7 +2214,7 @@ static void __fastcall Hook_DrawCursor(void* cur, void* edx, void* canvas)
         if (!g_pauseCaptured) DrawRealCursor(canvas);
         return;
     }
-    DrawPointer(cur, canvas);
+    ((PFN_Void1)addr::DrawCursor)(cur, edx, canvas);
 }
 
 static void DrawRealCursor(void* canvas)
@@ -2231,7 +2227,7 @@ static void DrawRealCursor(void* canvas)
     if (g_gameWnd) ScreenToClient(g_gameWnd, &p);
     int sx = At<int>(cur, 0xc), sy = At<int>(cur, 0x10);
     At<int>(cur, 0xc) = p.x; At<int>(cur, 0x10) = p.y;
-    DrawPointer((void*)cur, canvas);
+    ((PFN_Void1)addr::DrawCursor)((void*)cur, nullptr, canvas);
     At<int>(cur, 0xc) = sx; At<int>(cur, 0x10) = sy;
 }
 
@@ -2421,7 +2417,7 @@ namespace addr {
 static void __fastcall Hook_CursorDrawNow(void* cur, void* edx)
 {
     if (MenuBlocksGame()) return;
-    DrawPointerNow(cur);
+    ((PFN_Void0)addr::CursorDrawNow)(cur, edx);
 }
 // GOG build: the position-change paths call the inner draw (0x90ad70, thiscall
 // with 3 arguments) directly.
@@ -2433,7 +2429,7 @@ typedef void(__fastcall* PFN_Void3)(void* self, void* edx, void* a1, void* a2, v
 static void __fastcall Hook_CursorDrawInner(void* cur, void* edx, void* a1, void* a2, void* a3)
 {
     if (MenuBlocksGame()) return;
-    WithHdPointer(cur, [&] { ((PFN_Void3)addr::CursorDrawInner)(cur, edx, a1, a2, a3); });
+    ((PFN_Void3)addr::CursorDrawInner)(cur, edx, a1, a2, a3);
 }
 
 static bool g_cursorReadHooks = false;
@@ -4535,7 +4531,6 @@ static void UseGogAddresses()
     Game_ObjProject = (PFN_Project)ObjProject;
 }
 
-#include "pointer_hd.h"
 #include "settings_menu.h"
 
 static void Init()
@@ -4594,7 +4589,6 @@ static void Init()
     }
     if (g_cfg.hdMenus) PatchHDMenus();
     PatchRing();
-    FindPointers();
     if (g_cfg.hdMenus && g_cfg.pauseScale) PatchScaledPauseOnce();
     // Load the DirectDraw backend now, so cnc-ddraw can install its input
     // hooks before the game creates its DirectInput devices.

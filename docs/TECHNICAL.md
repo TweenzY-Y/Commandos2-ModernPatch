@@ -177,17 +177,6 @@ function that paints a row. The mask of what stands in front is read at the scal
 (0 shown, 1 half, others hidden). With smoothing off the original is drawn. About 0.5 ms at 4x. GOG: vtable `0xaec154`, draw `0x941610`,
 blitter `0x4328c0`, tick `0x516080`; same fields.
 
-The other pointers are the 589 pictures of `CURSORES.GRL`, drawn pixel by pixel at any
-resolution. `src/pointer_hd.h` replaces them with the ones that the Modding Toolkit
-(`tools/hd-pointer`) makes 4x larger, `hd\pointer.bin`, reduced to the size of the interface
-(`UIScale`): `C2HP`, version, count and scale; for each picture its size and anchor in the game
-and the offset of its premultiplied `0xAARRGGBB` pixels, 0 to leave the original. The cursor
-(`CJuego+0xD0`) has its picture at `+8`; both draws (`0x81e990` and the immediate `0x81e910`)
-clip, save what is behind and paint from that, so it is changed only while they run. A picture is
-known by its place in the gallery: `CJuego+0xC8`, first field; count at `+4`, list at `+0x20`.
-Without the file, with `UIScale=1` or with smoothing off, the original is drawn. The GOG version has the same fields;
-there also the inner draw `0x90ad70` is called directly, so that call is covered too.
-
 ## Resolution
 
 Video mode index at options (`0xBCBADC`) `+0x54`: 0–3 = 640×480, 800×600, 1024×768 and

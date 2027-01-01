@@ -24,7 +24,7 @@ echo BUILD OK
 exit /b 0
 
 :test
-for %%t in (ring_hd pointer_hd) do (
+for %%t in (ring_hd) do (
     cl /nologo /O2 /MT /EHsc /W3 tests\%%t.cpp /Fobuild\ /Febuild\%%t.exe ^
        /link user32.lib kernel32.lib gdi32.lib winmm.lib || exit /b 1
     build\%%t.exe || exit /b 1
