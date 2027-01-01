@@ -14,7 +14,7 @@
 // menu (Ctrl+Shift+F10). See README.md and docs/TECHNICAL.md.
 
 #define MOD_NAME "Commandos2-ModernPatch"   // ini/log/folder name in the game directory
-#define MOD_VERSION "1.5.3"
+#define MOD_VERSION "1.5.4"
 
 #include <windows.h>
 #include <mmsystem.h>
@@ -95,6 +95,7 @@ struct Config {
     bool camera = true;
     bool objects = true;
     bool mouse = true;
+    bool wheelZoom = true;        // the mouse wheel zooms in missions
     int hdW = 1920, hdH = 1080;   // resolution used for the game's HD video mode
     int pauseScale = 1;           // 0 = centred 640x480, 1 = stretched full screen, 2 = fit height (4:3)
     bool hdMenus = true;          // pause menu & briefing in game resolution (centred)
@@ -142,6 +143,7 @@ static void LoadConfig()
         WritePrivateProfileStringA(MOD_NAME,"Camera", "1", ini);
         WritePrivateProfileStringA(MOD_NAME,"Objects", "1", ini);
         WritePrivateProfileStringA(MOD_NAME,"Mouse", "1", ini);
+        WritePrivateProfileStringA(MOD_NAME,"WheelZoom", "1", ini);
         WritePrivateProfileStringA(MOD_NAME,"HDResolution", "1920x1080", ini);
         WritePrivateProfileStringA(MOD_NAME,"CncDDraw", "1", ini);
         WritePrivateProfileStringA(MOD_NAME,"Menus", "1", ini);
@@ -155,6 +157,7 @@ static void LoadConfig()
     g_cfg.camera = GetPrivateProfileIntA(MOD_NAME,"Camera", 1, ini) != 0;
     g_cfg.objects = GetPrivateProfileIntA(MOD_NAME,"Objects", 1, ini) != 0;
     g_cfg.mouse = GetPrivateProfileIntA(MOD_NAME,"Mouse", 1, ini) != 0;
+    g_cfg.wheelZoom = GetPrivateProfileIntA(MOD_NAME,"WheelZoom", 1, ini) != 0;
     char res[32];
     g_cfg.cnc = GetPrivateProfileIntA(MOD_NAME,"CncDDraw", 1, ini) != 0;
     g_cfg.menus = GetPrivateProfileIntA(MOD_NAME,"Menus", 1, ini) != 0;
@@ -1644,6 +1647,83 @@ static void PatchZoomMemory()
     Log("zoom memory hook: %s\n", ok ? "ok" : "failed");
 }
 
+// ---------------------------------------------------------------------------
+// Mouse wheel zoom. Once per tick the mission view asks whether the keys of the
+// actions ZOOM_IN, ZOOM_OUT and ZOOM_NORMAL are held (thiscall: action; ret 4). A
+// turn of the wheel answers yes to the first two for a few ticks and a click to the
+// last one, so the game's own zoom runs with its limits.
+// ---------------------------------------------------------------------------
+namespace addr {
+    static uintptr_t ActionHeld      = 0x79b340;
+    static uintptr_t Site_ZoomInHeld = 0x439dca, Site_ZoomOutHeld = 0x439ef7, Site_ZoomNormalHeld = 0x439f47;
+}
+// The game moves to its next zoom level (about 1.4x) in 6 ticks and ignores the keys
+// meanwhile, so 6 ticks per notch make every notch one level, also in a fast spin.
+constexpr int WheelTicksPerNotch = 6;
+constexpr int WheelClickTicks = WheelTicksPerNotch + 1;      // long enough for a zoom under way to end
+constexpr int WheelPerTick = WHEEL_DELTA / WheelTicksPerNotch;
+constexpr int WheelMaxPending = 4 * WHEEL_DELTA;             // a fast spin does not go on for long
+constexpr double WheelTimeoutMs = 500;                       // the view stopped asking (cutscene): forget the rest
+typedef bool(__fastcall* PFN_ActionHeld)(void* input, void* edx, int action);
+static int g_wheelPending = 0;      // > 0 zooms in, < 0 zooms out
+static int g_wheelClickTicks = 0;   // > 0 returns to the normal zoom
+static double g_wheelTime = 0;      // last turn, click or zoomed tick
+
+static void WheelZoomTurn(int delta)
+{
+    if (!g_active || !g_cfg.wheelZoom || !IsInGame()) return;
+    const bool turnedBack = (delta > 0) != (g_wheelPending > 0);
+    if (turnedBack || NowMs() - g_wheelTime > WheelTimeoutMs) g_wheelPending = 0;
+    g_wheelClickTicks = 0;
+    g_wheelPending += delta;
+    if (g_wheelPending > WheelMaxPending) g_wheelPending = WheelMaxPending;
+    if (g_wheelPending < -WheelMaxPending) g_wheelPending = -WheelMaxPending;
+    g_wheelTime = NowMs();
+}
+
+static void WheelZoomClick()
+{
+    const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;   // Alt + middle button turns the view in interiors
+    if (!g_active || !g_cfg.wheelZoom || alt || !IsInGame()) return;
+    g_wheelPending = 0;
+    g_wheelClickTicks = WheelClickTicks;
+    g_wheelTime = NowMs();
+}
+
+static bool WheelZoomTick(int direction)
+{
+    if (NowMs() - g_wheelTime > WheelTimeoutMs) g_wheelPending = 0;
+    if (g_wheelPending * direction < WheelPerTick) return false;
+    g_wheelPending -= direction * WheelPerTick;
+    g_wheelTime = NowMs();
+    return true;
+}
+
+static bool __fastcall Hook_ZoomInHeld(void* input, void* edx, int action)
+{
+    return WheelZoomTick(1) || ((PFN_ActionHeld)addr::ActionHeld)(input, edx, action);
+}
+
+static bool __fastcall Hook_ZoomOutHeld(void* input, void* edx, int action)
+{
+    return WheelZoomTick(-1) || ((PFN_ActionHeld)addr::ActionHeld)(input, edx, action);
+}
+
+static bool __fastcall Hook_ZoomNormalHeld(void* input, void* edx, int action)
+{
+    if (NowMs() - g_wheelTime > WheelTimeoutMs) g_wheelClickTicks = 0;
+    if (g_wheelClickTicks > 0) { g_wheelClickTicks--; return true; }
+    return ((PFN_ActionHeld)addr::ActionHeld)(input, edx, action);
+}
+
+static void PatchWheelZoom()
+{
+    const bool ok = PatchBranch(addr::Site_ZoomInHeld, addr::ActionHeld, (void*)&Hook_ZoomInHeld) &&
+                    PatchBranch(addr::Site_ZoomOutHeld, addr::ActionHeld, (void*)&Hook_ZoomOutHeld) &&
+                    PatchBranch(addr::Site_ZoomNormalHeld, addr::ActionHeld, (void*)&Hook_ZoomNormalHeld);
+    Log("mouse wheel zoom hooks: %s\n", ok ? "ok" : "failed");
+}
+
 // One extra rendered frame between logic ticks, replicating WinMain's sequence.
 static void DrawFrameExtra(uintptr_t juego, uintptr_t wm, float alpha)
 {
@@ -1862,6 +1942,8 @@ static LRESULT CALLBACK PauseWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
         if (UiMapPoint(x, y)) lp = MAKELPARAM(x, y);   // enlarged interface
     }
+    if (msg == WM_MOUSEWHEEL) WheelZoomTurn((short)HIWORD(wp));
+    if (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONDBLCLK) WheelZoomClick();
     return CallWindowProcA(g_origWndProc, h, msg, wp, lp);
 }
 
@@ -3024,6 +3106,28 @@ static void PatchInventoryDoubleClick()
 }
 
 // ---------------------------------------------------------------------------
+// Crash at startup with some gaming mice. To find a joystick the game asks
+// DirectInput 7 for every input device, and dinput.dll corrupts the heap while it
+// reads the HID collections of some mice (seen with an MCHOSE L7 Ultra). The game
+// only keeps joysticks, so it now asks for joysticks only.
+// ---------------------------------------------------------------------------
+namespace addr {
+    static uintptr_t Site_EnumDevicesType = 0x8eea98;   // push dwDevType of IDirectInput7::EnumDevices
+}
+constexpr uint8_t kOpPushImm8 = 0x6A, kDevTypeAll = 0, kDevTypeJoystick = 4;   // DIDEVTYPE_JOYSTICK
+
+static void PatchJoystickOnlyEnum()
+{
+    uint8_t* p = (uint8_t*)addr::Site_EnumDevicesType;
+    if (p[0] != kOpPushImm8 || p[1] != kDevTypeAll) { Log("joystick-only device scan: unexpected bytes\n"); return; }
+    DWORD old;
+    VirtualProtect(p + 1, 1, PAGE_EXECUTE_READWRITE, &old);
+    p[1] = kDevTypeJoystick;
+    VirtualProtect(p + 1, 1, old, &old);
+    Log("joystick-only device scan: ok\n");
+}
+
+// ---------------------------------------------------------------------------
 // Game bug: crash while drawing a polygon outline. The outline
 // routine (0x81b340) allocates three row buffers of width + 2 bytes, but its
 // neighbour scan (at 0x81b5dd) reads index width + 2. The byte past the end is
@@ -3050,6 +3154,45 @@ static void PatchPolygonRowOverread()
     for (uintptr_t site : addr::Sites_PolygonRowAlloc)
         ok += PatchBranch(site, addr::GameAlloc, (void*)&Alloc_PolygonRow) ? 1 : 0;
     Log("polygon outline overread fix: %d/3\n", ok);
+}
+
+// ---------------------------------------------------------------------------
+// Game bug: after an incorrect key on the Missions screen no mission can be started.
+// The game remembers the last key entered in KEYED MISSION and tries it on every start
+// (0x7c36a0), but an emptied field does not replace it (0x885d40). An incorrect key is
+// now cleared, both the one remembered and the text in the field. That happens once the
+// message is answered: the game then repeats the click on Start Game, which gets here
+// again, and without a key would start the selected mission.
+// ---------------------------------------------------------------------------
+namespace addr {
+    static uintptr_t Site_IncorrectKey = 0x7c37e6;   // opens the "INCORRECT KEY" message
+    static uintptr_t OpenMessage       = 0x8701c0;   // thiscall(panel, kind, text id, window, 1, 0)
+    static uintptr_t ListItemAt        = 0x8868d0;   // thiscall(list, index)
+    // Of the panel: the list with the key as its only item. Of the item: the text editor
+    // (null while not editing) and the key. Of the editor: its text and the cursor.
+    constexpr int PanelAnswer = 0x8c;                // of the message, 0 until there is one
+    constexpr int MissionsKeyList = 0xd4, KeyItemEditor = 8, KeyItemKey = 0xc, EditorText = 4, EditorCursor = 0x18;
+}
+
+static int __fastcall Hook_IncorrectKey(uint8_t* panel, void*, int kind, int text, void* window, int a4, int a5)
+{
+    const bool answered = *(int*)(panel + addr::PanelAnswer) != 0;
+    void* list = answered ? *(void**)(panel + addr::MissionsKeyList) : nullptr;
+    uint8_t* item = list ? ((uint8_t*(__thiscall*)(void*, int))addr::ListItemAt)(list, 0) : nullptr;
+    if (item) {
+        if (char* key = *(char**)(item + addr::KeyItemKey)) *key = 0;
+        if (uint8_t* editor = *(uint8_t**)(item + addr::KeyItemEditor)) {
+            if (char* typed = *(char**)(editor + addr::EditorText)) *typed = 0;
+            *(int*)(editor + addr::EditorCursor) = 0;
+        }
+    }
+    return ((int(__thiscall*)(void*, int, int, void*, int, int))addr::OpenMessage)(panel, kind, text, window, a4, a5);
+}
+
+static void PatchIncorrectKey()
+{
+    bool ok = PatchBranch(addr::Site_IncorrectKey, addr::OpenMessage, (void*)&Hook_IncorrectKey);
+    Log("incorrect mission key fix: %s\n", ok ? "ok" : "FAILED");
 }
 
 // ---------------------------------------------------------------------------
@@ -4346,8 +4489,10 @@ static void UseGogAddresses()
     // cheats, inventory quick clicks
     Site_CheatInput = 0x51cb10; CheatInput = 0x60ec10; Site_CheatMatch = 0x60ec66; CheatMatch = 0x718fc0;
     InvGridEventCases = 0x5d5540;
+    Site_EnumDevicesType = 0x4107fc;
     GameAlloc = 0x4113f0;
     Sites_PolygonRowAlloc[0] = 0x946a67; Sites_PolygonRowAlloc[1] = 0x946a71; Sites_PolygonRowAlloc[2] = 0x946a7b;
+    Site_IncorrectKey = 0x48e1a2; OpenMessage = 0x8d93b0; ListItemAt = 0x8e0e50;
     Site_EffectRowFetch = 0x90c537; EffectRowFetch_Resume = 0x90c541;
     RastEdgeUV = 0; WaterSpanRow = 0;
     Site_MapDraw = 0x90fd50; MapDraw = 0x90e030;   // inner map draw (the wrapper is inlined)
@@ -4379,6 +4524,8 @@ static void UseGogAddresses()
     // zoom memory
     ShowScene = 0x51e780; ShowScene_Resume = 0x51e785; G_SceneOwner = 0xB64A28; SceneListOffset = 0x79c;
     Game_ShowScene = (PFN_ShowScene)&Orig_ShowSceneGog;
+    // mouse wheel zoom
+    ActionHeld = 0x470b30; Site_ZoomInHeld = 0x515ca6; Site_ZoomOutHeld = 0x515de4; Site_ZoomNormalHeld = 0x515e4a;
 
     Game_Update = (PFN_Void0)Update; Game_Frame = (PFN_Void1)Frame;
     Game_CanvasInit = (PFN_Int1)CanvasInit; Game_CanvasReset = (PFN_Void0)CanvasReset;
@@ -4436,7 +4583,9 @@ static void Init()
     PatchCursorBeyondDesktop();
     PatchCheats();
     PatchInventoryDoubleClick();   // game bug fix
+    PatchJoystickOnlyEnum();       // game bug fix
     PatchPolygonRowOverread();     // game bug fix
+    PatchIncorrectKey();           // game bug fix
     PatchEffectRowOverread();      // game bug fix
     if (!g_gog) {
         char ini[MAX_PATH];
@@ -4485,6 +4634,7 @@ static void Init()
     }
     Log("text caret hooks installed: %d/%d\n", caretOk, caretSites);
     PatchZoomMemory();
+    PatchWheelZoom();
     int projOk = 0;
     for (uintptr_t site : addr::Site_ObjProject)
         projOk += PatchBranch(site, addr::ObjProject, (void*)&Hook_ObjProject) ? 1 : 0;
