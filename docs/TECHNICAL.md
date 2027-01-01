@@ -347,6 +347,22 @@ attribution, automatic captures in menus/inventory and hardware watchpoints (DR0
 `SetThreadContext` + vectored exception handler) logging the writing instruction and
 the call stack.
 
+## Enemy view with the right mouse button (`RightClickEnemyView`)
+
+The addresses are those of the Steam version; `UseGogAddresses` has the GOG ones. The
+mission's mouse handler asks at `0x897994` whether the thing under the mouse belongs to the
+player (`0x88e3a0`), both when the right button is pressed and when it is released, and not
+when there is a cursor to cancel. The patch hooks that call and acts on the release if the
+press reached it too and the mouse did not move (a drag draws the selection box).
+
+What the mouse can point at depends on the cursor (`+0x30` of the mission interface
+`[[0xBD57EC]+0x18]`: 0 normal, 3 eye), and the normal one passes through enemies. The
+patch looks again (`0x4847a0`) with the eye cursor set for that call only. The camera keeps
+its last answer with its mouse position (`+0x1E4`/`+0x1E8`), so that is invalidated before
+and after. Then it calls the game's own functions on the mission `[0xBCEE6C]`: show a view
+`0x451540`, hide it `0x4515a0`, put the eye on the ground `0x4514e0`, remove it `0x4515b0`;
+`0x4ee1e0` tells whether somebody's view can be shown.
+
 ## Cheats
 
 The mission input handler `0x4a87b0` (called at `0x4477ae`) passes typed characters
